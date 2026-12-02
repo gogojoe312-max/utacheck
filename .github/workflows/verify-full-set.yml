@@ -1,0 +1,24 @@
+name: Verify full-performance delivery after interrupted sends
+on:
+  push:
+    branches: [work/prepare-live-full-set-dec2]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node prepare-full-set.cjs
+      - run: node --test --test-reporter=tap tests/*.test.cjs >/tmp/results || { grep -A25 '^not ok' /tmp/results; exit 1; }
+      - run: |
+          grep 'all 23 songs' /tmp/results
+          tail -9 /tmp/results
+          git config user.name github-actions
+          git config user.email actions@users.noreply.github.com
+          git read-tree 4d2a6bbff87b5cbc8b3e14a3eda60fc916d61fb8
+          git add app.js recovery-delivery.js index.html sw.js tests/recovery-delivery-ui.test.cjs
+          commit=$(git commit-tree "$(git write-tree)" -p 4d2a6bbff87b5cbc8b3e14a3eda60fc916d61fb8 -m "Resume whole-performance delivery when newer notes follow interrupted writes")
+          git push origin "$commit:refs/heads/work/verified-full-set-${GITHUB_RUN_ID}"
