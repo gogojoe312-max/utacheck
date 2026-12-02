@@ -19,3 +19,12 @@ const helper='tests/publication-status-browser-helper.cjs';let hs=fs.readFileSyn
  assert.equal(await page.evaluate(()=>songMemo(song().id)),'総括の入力テスト');
  return {livePublicationStatusScopedToDeliveryGroup:`);
 fs.writeFileSync(helper,hs);
+
+for(const name of ['absence-all-headings-browser-helper','recording-browse-browser-helper','selection-navigation-browser','verified-edit-backup-browser','field-navigation-browser']){
+ const path='tests/'+name+'.cjs';let s=fs.readFileSync(path,'utf8');
+ if(name==='absence-all-headings-browser-helper'||name==='recording-browse-browser-helper') s=s.replaceAll('data-act="picker"','data-act="songpicker"');
+ if(name==='selection-navigation-browser')s=s.replace("if (!await page.evaluate(() => U.picker)) await page.locator('[data-act=\"picker\"]').tap();","if (!await page.evaluate(() => U.picker)) {await page.locator('[data-act=\"songpicker\"]').tap();await page.locator('[data-act=\"picker\"]').tap();}");
+ if(name==='verified-edit-backup-browser')s=s.replace("await page.locator('[data-act=\"picker\"]').first().click();","await page.locator('[data-act=\"songpicker\"]').click();await page.locator('[data-act=\"picker\"]').first().click();");
+ if(name==='field-navigation-browser')s=s.replace("assert(await page.locator('[data-act=\"picker\"]').count());","await page.locator('[data-act=\"songpicker\"]').tap();");
+ fs.writeFileSync(path,s);
+}
