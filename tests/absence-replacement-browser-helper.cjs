@@ -28,7 +28,7 @@ async function checkAbsenceReplacement(page,width,{screenshot}){
   const got=await page.evaluate(()=>({now:partsOf(song(),0).map(id=>member(id)?.name),selected:[...document.querySelectorAll('.mask [data-act="setassign"]')].filter(el=>getComputedStyle(el).backgroundColor==='rgb(166, 200, 255)').map(el=>el.textContent)}));
   assert.deepEqual({order:actualOrder,absenceOrder:selectedAbsenceOrder,now:got.now},{order:names,absenceOrder:names,now:['斉藤']},'The exact popup must use eight ordered people and remove 米村 with the first replacement tap');
   assert.equal(await page.locator('.mask [data-act="setassign"][data-id="replace-1"]').getAttribute('aria-pressed'),'false');
-  await page.locator('.mask [data-act="closemenu"]').first().click();await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="goabsent"]').click();assert.equal(await page.locator('.mask').count(),0,'Navigation closes the picker before showing absence assignments');
+  await page.locator('.mask [data-act="closemenu"]').first().click();await page.locator('[data-act="songpicker"]').click();await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="goabsent"]').click();assert.equal(await page.locator('.mask').count(),0,'Navigation closes the picker before showing absence assignments');
   await page.locator('[data-act="assign"][data-i="'+lines.next+'"]').click();await page.locator('.mask [data-act="setassign"][data-id="replace-6"]').click();await page.waitForFunction(()=>partsOf(song(),2).includes('replace-6'));await page.locator('.mask [data-act="closemenu"]').first().click();
   // Retained old manual pair, as in the supplied screenshot; adding another
   // singer must remove all absentees without removing the present partner.

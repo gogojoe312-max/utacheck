@@ -2,7 +2,7 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const root=path.resolve(__dirname,'..'),server=http.createServer((req,res)=>{const f=path.join(root,new URL(req.url,'http://localhost').pathname==='/'?'index.html':new URL(req.url,'http://localhost').pathname);try{res.end(fs.readFileSync(f));}catch{res.writeHead(404).end();}});
 (async()=>{let browser;try{await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']});const context=await browser.newContext({serviceWorkers:'block'}),page=await context.newPage(),errors=[],remote=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',dialog=>dialog.dismiss());await page.route('**/*',r=>r.request().url().startsWith(origin)?r.continue():(remote.push(r.request().url()),r.abort()));await page.goto(origin);await page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
- await page.locator('[data-act="picker"]').first().click();
+ await page.locator('[data-act="songpicker"]').click();await page.locator('[data-act="picker"]').first().click();
  const bootPrivateID=await page.evaluate(()=>S.groups.find(g=>g.name==='配信しない').id);
  if(!await page.locator('[data-act="showfilter"][data-id="'+bootPrivateID+'"]').isVisible())throw Error('private group not selectable before settings');
  await page.locator('.sheet [data-act="cancel"]').click();

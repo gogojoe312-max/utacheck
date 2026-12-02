@@ -22,7 +22,7 @@ async function checkPublicationStatus(page,width,{screenshot}){
  assert.equal(await status.textContent(),' ・ 配信内容を確認済み');
  assert.equal(await page.evaluate(()=>publicationStatusText()),'配信保留（1件）');
  for(const gid of ['rosy','ocha']){
-  await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="jumpshow"][data-id="'+gid+'-show"]').click();await page.locator('.mask [data-act="cancel"]').click();
+  await page.locator('[data-act="songpicker"]').click();await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="jumpshow"][data-id="'+gid+'-show"]').click();await page.locator('.mask [data-act="cancel"]').click();
   assert.equal(await page.locator('[data-push-state]').textContent(),gid==='ocha'?' ・ 配信内容を確認済み':' ・ 配信保留（1件）');
  }
  await page.evaluate(()=>{window.keptStatusLyric=document.querySelector('.scroll');S.groups[0].publishKeyPending=true;renderPublishStatus();});
@@ -35,6 +35,17 @@ async function checkPublicationStatus(page,width,{screenshot}){
  assert.equal(await page.locator('[data-push-state]').textContent(),' ・ 配信内容を確認済み');
  assert.equal(await page.evaluate(()=>S.recoveryDelivery.targets.find(t=>t.groupId==='rosy').status),'blocked');
  assert.deepEqual(await snapshot(),before);await screenshot(page,width,'ocha-live-status-after-reload');
+ await page.locator('[data-act="songpicker"]').click();
+ assert.equal(await page.locator('.mask [data-act="jumpshow"]').count(),0);
+ await page.locator('.mask [data-act="jump"]').first().click();
+ const input=page.locator('#songmemo');
+ await input.focus();assert.equal(await input.evaluate(el=>el.readOnly),false);
+ await input.fill('総括の入力テスト');
+ await page.waitForFunction(()=>songMemo(song().id)==='総括の入力テスト');
+ assert.equal(await input.evaluate(el=>el===document.activeElement),true);
+ await page.evaluate(async()=>{document.activeElement.blur();save();await saveNow();});
+ await page.reload();await page.waitForFunction(()=>normalStartupInitialized);
+ assert.equal(await page.evaluate(()=>songMemo(song().id)),'総括の入力テスト');
  return {livePublicationStatusScopedToDeliveryGroup:true,otherGroupHoldPreserved:true,ownPendingAndUnknownRemainVisible:true,livePublicationStatusReload:true};
 }
 module.exports={checkPublicationStatus};
