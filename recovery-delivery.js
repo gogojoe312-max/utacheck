@@ -2,7 +2,7 @@
 (function(root){
   'use strict';
   const MAX=20*1024*1024;
-  let session=null,turn=0,pushing=false;
+  let session=null,turn=0,pushing=false,activeSend=null;
   const copy=value=>JSON.parse(JSON.stringify(value));
   const fail=code=>{const e=new Error(code);e.reconnectCode=code;throw e;};
   function message(error){
@@ -481,7 +481,7 @@
   async function push(gid,force){
     if(!canPublish(gid)||pushing)return false;
     const binding=currentBinding(gid),token=S.ghToken,group=S.groups.find(g=>g.id===gid),baseline=JSON.stringify(S),contentSnapshot=JSON.stringify({...S,recoveryDelivery:undefined});
-    pushing=true;
+    pushing=true;activeSend=binding;
     const retry=binding.baselineRetry,priorPendingDigest=binding.pendingDigest,priorPendingKey=binding.pendingKey;
     let attempted=false,pendingDigest='',pendingKey='',previousDigest=binding.expectedRemoteSha256,release;
     const destination=group.gistId,source=group.src,encryptionKey=group.key;
@@ -521,17 +521,23 @@
     }catch(e){
       if(retry)binding.baselineRetry=retry;
       if(attempted){binding.expectedRemoteSha256=previousDigest;binding.status='uncertain';binding.pendingDigest=pendingDigest;binding.pendingKey=pendingKey;try{await persist();}catch(_){};const error=new Error(message({reconnectCode:'unknown'}));error.publicationUnknown=true;throw error;}
+      if(retry && ['cancelled','local-changed'].includes(e.reconnectCode) && bound()){
+        // No PATCH was dispatched. Retain the baseline guard for the next
+        // fresh snapshot instead of spending the retry on a local edit.
+        binding.status='ready';binding.pendingDigest=priorPendingDigest;binding.pendingKey=priorPendingKey;
+        group.publishKeyPending=true;await persist(binding);throw new Error(message(e));
+      }
       if(retry){
         binding.status='uncertain';binding.pendingDigest=priorPendingDigest;binding.pendingKey=priorPendingKey;
         try{await persist();}catch(_){}throw new Error(message(e));
       }
       if(binding.status==='sending'||!['cancelled','local-changed'].includes(e.reconnectCode)){binding.status='blocked';binding.lastFailure=message(e);try{await persist();}catch(_){}}
       throw new Error(message(e));
-    }finally{release?.();pushing=false;}
+    }finally{activeSend=null;release?.();pushing=false;}
   }
   const baselineObservations=new WeakMap();
   function stableBaseline(target,group,token,digest){
-    if(!singleOwner()||!token||target.baselineRetry||!digest||digest!==target.expectedRemoteSha256||digest===target.pendingDigest){
+    if(!singleOwner()||!token||!digest||digest!==target.expectedRemoteSha256||digest===target.pendingDigest){
       baselineObservations.delete(target);return false;
     }
     const prior=baselineObservations.get(target),now=typeof performance==='undefined'?Date.now():performance.now();
@@ -563,9 +569,16 @@
         const remote=await readTarget(target,token,active);
         let retry=null;
         if(confirming&&remote.digest!==target.pendingDigest){
-          if(receiptsOnly||!stableBaseline(target,group,token,remote.digest))fail('unknown');
+          if(!stableBaseline(target,group,token,remote.digest)||receiptsOnly)fail('unknown');
           const receipt=target.pendingDigest,pendingKey=target.pendingKey,tokenDigest=await backupDigest(token);
           if(!active()||!stableBaseline(target,group,token,remote.digest)||target.pendingDigest!==receipt||target.pendingKey!==pendingKey)fail('unknown');
+          // Only a new content revision may start another retry cycle. A focus
+          // change or the passage of time cannot retry the same rejected bytes.
+          const previous=target.baselineRetry;
+          if(previous && (previous.owner!==S.deviceId || previous.groupId!==target.groupId
+            || previous.gistId!==target.gistId || previous.src!==target.src
+            || previous.tokenDigest!==tokenDigest || previous.baseline!==remote.digest
+            || samePublicationKey(payloadKey(payloadFor(S,target.groupId)),pendingKey)))fail('unknown');
           retry={owner:S.deviceId,groupId:target.groupId,gistId:target.gistId,src:target.src,baseline:remote.digest,receipt,tokenDigest};
         }
         let rebased=false,ownerMerge=null;
@@ -640,6 +653,6 @@
   document.addEventListener('input',e=>{if(session&&!session.busy&&['rd-file','rd-token','rd-group'].includes(e.target.id)){session.prepared=null;session.token='';session.node.querySelector('#rd-preview').innerHTML='';status('入力が変わりました。もう一度接続先を確認してください。');}},true);
   document.addEventListener('change',e=>{if(session&&!session.busy&&['rd-file','rd-group'].includes(e.target.id)){session.prepared=null;session.token='';session.node.querySelector('#rd-preview').innerHTML='';status('選択が変わりました。もう一度接続先を確認してください。');}},true);
   document.addEventListener('visibilitychange',()=>{if(document.hidden&&!session?.committing)close();});
-  root.RecoveryDelivery=Object.freeze({settingsHTML,open,close,canPublish,hasResumed,pending,push,reconcile,reconcilePending,readPreview,inspectHeldDifferences});
+  root.RecoveryDelivery=Object.freeze({isSending:target=>activeSend===target&&target.status==='sending',settingsHTML,open,close,canPublish,hasResumed,pending,push,reconcile,reconcilePending,readPreview,inspectHeldDifferences});
 })(globalThis);
 

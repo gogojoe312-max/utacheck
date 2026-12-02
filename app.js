@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.88";
+const APP_VER = "16.41.58.89";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -14888,9 +14888,10 @@ function recoveryPublicationHolds() {
   if (typeof startupRecoveryNetworkHold === "undefined" || !startupRecoveryNetworkHold || typeof S === "undefined") return [];
   return (S.recoveryDelivery?.targets || []).filter(t => S.recoveryDelivery.version !== 2 || t.status !== "ready").map(t => {
     const name = S.groups.find(g => g.id === t.groupId)?.name || t.groupName || "配信先";
-    const unknown = ["sending", "uncertain"].includes(t.status);
-    const reason = unknown ? "配信結果の確認待ち" : t.status === "prepared" ? "接続設定の保存確認待ち" : "配信保留（復旧状況を確認してください）";
-    return {groupId:t.groupId, unknown, message:name + "：" + reason};
+    const sending = typeof RecoveryDelivery !== "undefined" && !!RecoveryDelivery.isSending?.(t);
+    const unknown = !sending && ["sending", "uncertain"].includes(t.status);
+    const reason = sending ? "送信中" : unknown ? "配信結果の確認待ち" : t.status === "prepared" ? "接続設定の保存確認待ち" : "配信保留（復旧状況を確認してください）";
+    return {groupId:t.groupId, unknown, sending, message:name + "：" + reason};
   });
 }
 function publicationStatusText(groupId) {
@@ -14925,6 +14926,7 @@ function publicationStatusText(groupId) {
     }
     return pushState;
   }
+  if (held.every(t => t.sending)) return "送信中";
   if (held.some(t => t.unknown)) return "配信結果の確認待ち（" + held.length + "件）";
   return (pushState === "送信中" ? "送信中・" : "") + "配信保留（" + held.length + "件）";
 }

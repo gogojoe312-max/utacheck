@@ -710,3 +710,35 @@ for(const outcome of ['sent','lost-again','destination-changed'])test('guarded b
  now+=60000;assert.equal(await confirm(),false);now+=60000;assert.equal(await confirm(),false);assert.equal(writes(),2);
  assert.equal(target.status,'uncertain');
 });
+
+test('an unchanged destination receives all 23 songs after two failed attempts and subsequent edits',async()=>{
+ let drop=false;
+ const f=await fixture({network:async(_url,opts)=>{if(drop&&opts.method==='PATCH')throw Error('request dropped');}});
+ await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(c=>c.action==='pushOne'));
+ const state=f.c.S;state.deliveryOwnerDeviceId=state.deviceId;
+ const original=state.songs[0],first=state.notes[0];
+ for(let i=2;i<=23;i++)state.songs.push({...clone(original),id:'song-'+i,title:'Track '+i});
+ assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');
+ assert.equal(JSON.parse(f.remote()).songs.length,23);assert.equal(JSON.parse(f.remote()).notes.length,1);
+ state.notes.push({...clone(first),id:'n2',songId:'song-2',memo:'Track 2 correction'});
+ let now=1;f.c.performance={now:()=>now};const target=state.recoveryDelivery.targets[0];
+ const check=()=>f.c.RecoveryDelivery.reconcile({groupId:'g',silent:true});
+ const send=()=>f.c.RecoveryDelivery.push('g',false);
+ drop=true;await assert.rejects(send);assert.equal(await check(),false);
+ now+=31000;assert.equal(await check(),true);await assert.rejects(send);
+ now+=31000;assert.equal(await check(),false);now+=31000;assert.equal(await check(),false);
+ for(let i=3;i<=23;i++)state.notes.push({...clone(first),id:'n'+i,songId:'song-'+i,memo:'Track '+i+' correction'});
+ state.memos['show|song-23']='Last track summary';
+ const prior=f.remote();now+=31000;assert.equal(await check(),true);assert.equal(f.remote(),prior);
+ drop=false;assert.equal(await send(),'sent');
+ const received=JSON.parse(f.remote());
+ assert.equal(received.songs.length,23);assert.equal(received.notes.length,23);
+ for(let i=1;i<=23;i++){
+   const row=received.notes.find(note=>note.songIdx===i-1);assert(row);
+   assert.equal(received.lib[received.songs[row.songIdx].libIdx].title,i===1?'Song':'Track '+i);
+   assert.equal(row.memo,i===1?'Correction':'Track '+i+' correction');
+ }
+ assert(received.memos.some(m=>m.songIdx===22&&m.text==='Last track summary'));assert.equal(target.status,'ready');
+ assert.equal(f.c.RecoveryDelivery.pending('g'),false);
+});
