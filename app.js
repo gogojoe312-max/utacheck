@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.87";
+const APP_VER = "16.41.58.88";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1511,7 +1511,7 @@ async function automaticBackupBeforeEdit(reason) {
     }
   });
   const checkpointSnapshot=backupState();
-  const finishProgress=typeof OperationProgress!=="undefined" ? OperationProgress.begin("保存中…") : ()=>{};
+  const finishProgress=reason!=="song-memo" && typeof OperationProgress!=="undefined" ? OperationProgress.begin("保存中…") : ()=>{};
   try { await verifiedEditBackup.checkpoint(reason); U.backupError=''; U.backupFailureCode=''; return true; }
   catch(error) { const after=backupState();U.backupChangedFields=Object.keys({...checkpointSnapshot,...after}).filter(k=>JSON.stringify(checkpointSnapshot[k])!==JSON.stringify(after[k])); U.backupFailureCode=error.backupCode||error.name||'BACKUP_FAILED'; U.backupError='編集前の保存を確認できないため、変更を止めました。空き容量・ほかの画面の編集中の状態を確認し、画面を開き直してください。'; alert(U.backupError); return false; }
   finally { finishProgress(); }
@@ -6850,7 +6850,7 @@ function viewLive() {
     </div>` : ""}
   <div class="hd song-header">
     ${viewerBackButton()}${ownerAbsenceBackButton()}
-    <button class="song-heading" data-act="picker">
+    <button class="song-heading" data-act="songpicker" aria-label="曲を選ぶ">
       <div class="t2">${s && s.mark ? `<b style="color:var(--accent)">★</b> ` : ""}${s && !S.recMode && takeLabel(s) ? `<b class="tkmk">${h(takeLabel(s))}</b>` : ""}${h(s ? s.title : "曲がありません")}</div>
       <div class="t1">${S.recMode
         ? `録音${s ? " ・ " + h(recordingClassification(s).artist) : ""}`
@@ -6873,7 +6873,7 @@ function viewLive() {
       <h4 style="font-size:11px;color:var(--dim);margin-bottom:8px">総括</h4>
       ${VIEW()
         ? `<div style="font-size:13px;white-space:pre-wrap">${h(songMemo(s.id)) || "—"}</div>`
-        : `<textarea class="field" id="songmemo" rows="4" style="resize:none">${h(songMemo(s.id))}</textarea>`}
+        : `<textarea class="field" id="songmemo" rows="4" style="resize:none">${h(songMemoDraft(s))}</textarea>`}
     </div>` : ""}
     ${staffMemoCard(s)}
     <div style="height:24px"></div></div>
@@ -7736,6 +7736,14 @@ function renderSheet() {
     return;
   }
 
+  if (U.picker === "songs") {
+    overlay = document.createElement("div");
+    overlay.className = "mask";
+    const choices = SONGS().map((so,i) => `<button class="ghost" data-act="jump" data-i="${i}" aria-current="${i === U.songIdx}" style="text-align:left;margin-bottom:6px">${i+1}. ${h(songName(so))}</button>`).join("");
+    overlay.innerHTML = `<button class="sp" data-act="close" aria-label="閉じる"></button><div class="sheet"><div class="row"><b class="grow">曲を選ぶ</b><button class="chip sm" data-act="cancel">閉じる</button></div><div class="sec">${choices || "曲がありません"}</div><button class="chip sm" data-act="picker">公演・その他の設定</button></div>`;
+    document.body.appendChild(overlay);
+    return;
+  }
   if (U.picker) {
     const pickerNotes=NOTES(),pickerUnread=new Set(unreadSongs(pickerNotes).map(so=>so.id));
     const gfil = liveGroups().length > 1 || !!U.showFilter || (!VIEW() && liveGroups().some(privateDeliveryGroup)) ? `<div class="chips" style="margin-bottom:8px">
@@ -11363,6 +11371,7 @@ function viewSetup() {
 document.addEventListener('focusin', async event => {
   const field=event.target;
   if (VIEW() || preview || !field || !/^(INPUT|TEXTAREA)$/.test(field.tagName) || field.type==='file' || field.matches?.('[data-private-preparation-token]') || field.closest?.('[data-save-on-submit]') || (field.id === 'memo' && U.sheet && overlay?.contains(field)) || field.readOnly || field.disabled || ['checkbox','radio','button','submit'].includes(field.type)) return;
+  if (field.id === "songmemo") return;
   field.readOnly=true;
   if (await automaticBackupBeforeEdit('text-edit') && field.isConnected) field.readOnly=false;
 });
@@ -11397,18 +11406,45 @@ function preserveNativeSelection(event) {
 document.addEventListener('input',preserveNativeSelection,true);
 document.addEventListener('change',preserveNativeSelection,true);
 
+const songMemoEdits = new WeakMap();
+function songMemoDraft(so) {
+  return songMemoEdits.get(S)?.get(memoKey(so.id))?.value ?? songMemo(so.id);
+}
+function saveSongMemoField(field, so) {
+  if (!so || VIEW() || preview || !recordingInboxCanWrite()) return;
+  const state=S, key=memoKey(so.id), original=state.memos[key] || "";
+  let edits=songMemoEdits.get(state), edit=edits?.get(key);
+  if (!edit) {
+    if (original===field.value) return;
+    if (!edits) { edits=new Map(); songMemoEdits.set(state,edits); }
+    edit={original,value:field.value,ready:false,waiting:false,field};
+    edits.set(key,edit);
+  }
+  edit.field=field; edit.value=field.value;
+  const commit=()=>{
+    if (S!==state || VIEW() || preview || !recordingInboxCanWrite() || edits.get(key)!==edit) return;
+    const value=edit.field.value;
+    if ((state.memos[key] || "")!==edit.original) return;
+    if (value!==edit.original) {
+      state.memos[key]=value; edit.original=value; edit.value=value;
+      save(); schedulePush();
+    }
+    if (document.activeElement!==edit.field) edits.delete(key);
+  };
+  if (edit.ready) { commit(); return; }
+  if (edit.waiting) return;
+  edit.waiting=true;
+  automaticBackupBeforeEdit("song-memo").then(ok=>{
+    edit.waiting=false;
+    if (ok) { edit.ready=true; commit(); }
+  });
+}
 function commitFields() {
   const memo = document.getElementById("memo");
   if (memo && U.sheet) U.sheet.memo = memo.value;
   const sm = document.getElementById("songmemo");
   const so = song();
-  if (sm && so) {
-    const k = memoKey(so.id);
-    if ((S.memos[k] || "") !== sm.value) {
-      S.memos[k] = sm.value;
-      save(); schedulePush();
-    }
-  }
+  if (sm && so) saveSongMemoField(sm,so);
   const staff = document.getElementById("staffmemo");
   if (staff && so && !VIEW()) {
     const k = memoKey(so.id);
@@ -11547,6 +11583,7 @@ document.addEventListener("click", async (e) => {
       if (U.sheet && sheetHasInput()) { U.picker = false; commitNote(); break; }
       U.picker = false; U.sheet = null; renderSheet();
       break;
+    case "songpicker": U.picker = "songs"; renderSheet(); break;
     case "picker": if (U.showFilter === "__archive__") U.showFilter = ""; U.picker = true; renderSheet(); break;
     case "draw": U.draw = !U.draw; U.erase = false; render(); break;
     case "pen": U.erase = false; render(); break;
@@ -14828,7 +14865,7 @@ function schedulePush() {
   clearTimeout(pushTimer);
   // 短い間隔で送り続けるとGitHubに止められる。最短3秒あける。
   const wait = Math.max(8000 - (Date.now() - lastPushAt), 3000);
-  pushTimer = setTimeout(() => { pushTimer = null; doPush(true); }, wait);
+  pushTimer = setTimeout(() => { pushTimer = null; if (typeof typingNow !== "function" || !typingNow()) doPush(true); }, wait);
 }
 
 // 1つのグループにだけ送る。お知らせのように相手が決まっている時に使う。
@@ -15029,7 +15066,11 @@ function hasPending() {
 
 // アプリを開いている間、自動でやりとりする
 setInterval(() => {
-  if (!recordingInboxCanWrite() || document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading) || renderPointers.size || Date.now() < scrollingUntil || typingNow()) return;
+  if (!recordingInboxCanWrite() || document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
+  if (renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || U.picker) {
+    if (typeof RecoveryDelivery !== "undefined") void RecoveryDelivery.reconcilePending?.({receiptsOnly:true});
+    return;
+  }
   if (S.ghToken && S.groups.some((g) => g.gistId)) {
     if(!VIEW() && S.deviceId && !S.deliveryOwnerDeviceId){
       S.deliveryOwnerDeviceId=S.deviceId;
