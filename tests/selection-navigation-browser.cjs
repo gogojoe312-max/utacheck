@@ -85,7 +85,7 @@ async function ready(page, url) {
   await page.waitForFunction(() => typeof booted !== 'undefined' && booted && document.querySelector('#app')?.children.length);
 }
 async function openPicker(page) {
-  if (!await page.evaluate(() => U.picker)) await page.locator('[data-act="picker"]').tap();
+  if (!await page.evaluate(() => U.picker)) {await page.locator('[data-act="songpicker"]').tap();await page.locator('[data-act="picker"]').tap();}
   await page.waitForSelector('.sheet [data-act="showfilter"]');
 }
 async function chooseFilter(page, id) {

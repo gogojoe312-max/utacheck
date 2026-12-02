@@ -55,7 +55,7 @@ async function checkRecordingBrowse(page,width,{mode,assertFits,screenshot}){
   await page.locator('[data-act="rec-artist-filter"][data-id=""]').click();
   assert.equal(await page.evaluate(()=>JSON.stringify(S)),originalState,'Filtering the selected artist and changing browse modes preserve records and legacy folders');
 
-  await page.locator('[data-act="go-live"]').click();await page.locator('.song-heading[data-act="picker"]').click();
+  await page.locator('[data-act="go-live"]').click();await page.locator('.song-heading[data-act="songpicker"]').click();
   assert.equal(await toggle('date').getAttribute('aria-pressed'),'true','The song picker shares the REC view preference');
   assert.deepEqual(await page.locator('.rec-browse-date').evaluateAll(nodes=>nodes.map(el=>el.dataset.recDate)),dateOrder);
   await switchTo('song');assert.deepEqual(await ids(),songOrder);await page.locator('.mask .sheet [data-act="close"]').click();

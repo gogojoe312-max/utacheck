@@ -294,6 +294,7 @@
         headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});
       if(!active())fail('cancelled');
       if(!response.ok){if(response.status===401||response.status===403)fail('auth');fail('remote');}
+      if(opts.method==='PATCH'){void response.body?.cancel?.().catch(()=>{});return '';}
       const text=await response.text();if(!active())fail('cancelled');if(new TextEncoder().encode(text).length>MAX*2)fail('remote');return text;
     }catch(e){if(e.reconnectCode)throw e;fail(active()?'remote':'cancelled');}
     finally{clearTimeout(timer);}
@@ -460,7 +461,18 @@
       alert('再接続設定は保存済みです。送信処理を完了できませんでした。設定の配信状況を確認してください。');render();
     }
   }
-  async function persist(){save();await saveNow();if(saveErr)fail('storage');const envelope=await idbGet('state:'+(saveSeq%2));if(envelope?.txt!==JSON.stringify(packState(S)))fail('storage');}
+  async function persist(binding) {
+    const groupState = state => {
+      const group=state.groups.find(g=>g.id===binding.groupId);
+      return [state.recoveryDelivery?.targets?.find(t=>t.groupId===binding.groupId),group?.gistId,group?.src,group?.lastKey,group?.publishKeyPending,group?.publishWarning];
+    };
+    const expected=binding ? JSON.stringify(groupState(S)) : null;
+    save(); await saveNow(); if(saveErr)fail('storage');
+    const envelope=await idbGet('state:'+(saveSeq%2));
+    if(binding){
+      if(!envelope?.txt || JSON.stringify(groupState(JSON.parse(envelope.txt)))!==expected || JSON.stringify(groupState(S))!==expected)fail('storage');
+    }else if(envelope?.txt!==JSON.stringify(packState(S)))fail('storage');
+  }
   async function preserveRemote(target,remote,active){
     const key='preserved:delivery-remote:v1:'+target.gistId+':'+remote.digest,old=await idbGet(key);
     if(old!==undefined&&old!==remote.raw)fail('storage');if(!active())fail('cancelled');
@@ -505,7 +517,7 @@
       const confirmed=await readTarget(target,token,confirming);if(confirmed.digest!==digest)fail('unknown');
       await preserveRemote(target,confirmed,confirming);
       binding.expectedRemoteSha256=digest;binding.status='ready';delete binding.pendingDigest;delete binding.pendingKey;
-      delete binding.baselineRetry;group.lastKey=key;group.publishKeyPending=false;delete binding.lastFailure;group.publishWarning=merged.heldLocalShowIds.length?'現配信の公演を保持しています。同じ公演の端末版差分は保留です。':'';await persist();return 'sent';
+      delete binding.baselineRetry;group.lastKey=key;group.publishKeyPending=false;delete binding.lastFailure;group.publishWarning=merged.heldLocalShowIds.length?'現配信の公演を保持しています。同じ公演の端末版差分は保留です。':'';await persist(binding);return 'sent';
     }catch(e){
       if(retry)binding.baselineRetry=retry;
       if(attempted){binding.expectedRemoteSha256=previousDigest;binding.status='uncertain';binding.pendingDigest=pendingDigest;binding.pendingKey=pendingKey;try{await persist();}catch(_){};const error=new Error(message({reconnectCode:'unknown'}));error.publicationUnknown=true;throw error;}
@@ -530,7 +542,7 @@
     baselineObservations.set(target,{group,owner:S.deviceId,token,gistId:target.gistId,src:target.src,baseline:digest,receipt:target.pendingDigest,key:target.pendingKey,at:now});
     return false;
   }
-  async function reconcile({silent=false,onlyUncertain=false,includeBlocked=false,groupId}={}){
+  async function reconcile({silent=false,onlyUncertain=false,includeBlocked=false,groupId,receiptsOnly=false}={}){
     if(!ready()||session||pushing||publishInFlight||S.recoveryDelivery?.version!==2)return;pushing=true;let release;
     const resolvedIssues=new Set();let confirmed=0;
     try{
@@ -551,7 +563,7 @@
         const remote=await readTarget(target,token,active);
         let retry=null;
         if(confirming&&remote.digest!==target.pendingDigest){
-          if(!stableBaseline(target,group,token,remote.digest))fail('unknown');
+          if(receiptsOnly||!stableBaseline(target,group,token,remote.digest))fail('unknown');
           const receipt=target.pendingDigest,pendingKey=target.pendingKey,tokenDigest=await backupDigest(token);
           if(!active()||!stableBaseline(target,group,token,remote.digest)||target.pendingDigest!==receipt||target.pendingKey!==pendingKey)fail('unknown');
           retry={owner:S.deviceId,groupId:target.groupId,gistId:target.gistId,src:target.src,baseline:remote.digest,receipt,tokenDigest};
@@ -585,32 +597,31 @@
         if(retry){target.baselineRetry=retry;g.publishKeyPending=true;}
         else {delete target.baselineRetry;delete target.pendingDigest;delete target.pendingKey;}
         baselineObservations.delete(target);
-        try{await persist();}catch(error){Object.keys(target).forEach(k=>delete target[k]);Object.assign(target,prior);if(g){g.lastKey=priorKey;g.publishKeyPending=priorPending;}throw error;}
+        try{await persist(target);}catch(error){Object.keys(target).forEach(k=>delete target[k]);Object.assign(target,prior);if(g){g.lastKey=priorKey;g.publishKeyPending=priorPending;}throw error;}
         confirmed++;
         const name=g?.name||target.groupName||'配信先';
         if(prior.lastFailure&&S.groups.filter(group=>(group.name||'配信先')===name).length===1)resolvedIssues.add(name+'：'+prior.lastFailure);
         if(S.groups.filter(group=>(group.name||'配信先')===name).length===1)for(const reason of ['配信結果の確認待ち','接続設定の保存確認待ち','配信保留（復旧状況を確認してください）',message({reconnectCode:'unknown'})])resolvedIssues.add(name+'：'+reason);
       }
-      if(!silent)alert('既存先の送信結果を確認しました。この確認では再送していません。');render(true);
+      if(!silent)alert('既存先の送信結果を確認しました。この確認では再送していません。');if(!silent)render(true);
       return confirmed>0;
     }catch(e){if(!silent)alert(message(e));return confirmed>0;}finally{
       if(typeof publishIssues!=='undefined'&&resolvedIssues.size)publishIssues=publishIssues.filter(issue=>!resolvedIssues.has(issue));
       release?.();pushing=false;
-      if(typeof renderPublishStatus==='function')renderPublishStatus();
+      if(typeof renderPublishStatus==='function' && (!receiptsOnly || U.view==='live'))renderPublishStatus();
     }
   }
   let lastPendingCheck=0;
-  async function reconcilePending(){
+  async function reconcilePending({receiptsOnly=false}={}){
     if(!ready()||session||pushing||publishInFlight||!S.ghToken||S.recoveryDelivery?.version!==2
-      ||REC||saving||U.sheet||U.menu||U.busy||U.picker
-      ||typeof typingNow==='function'&&typingNow()
+      ||REC||saving||U.busy||!receiptsOnly&&(U.sheet||U.menu||U.picker||typeof typingNow==='function'&&typingNow())
       ||!(S.recoveryDelivery.targets||[]).some(t=>t.status==='blocked'||['sending','uncertain'].includes(t.status)&&t.pendingDigest&&t.pendingKey))return false;
     if(Date.now()-lastPendingCheck<30000)return false;
     lastPendingCheck=Date.now();
     let confirmed=false;
     for(const target of S.recoveryDelivery.targets||[]){
-      if(target.status==='blocked'||['sending','uncertain'].includes(target.status)&&target.pendingDigest&&target.pendingKey)
-        confirmed=await reconcile({silent:true,onlyUncertain:true,includeBlocked:true,groupId:target.groupId})||confirmed;
+      if(!receiptsOnly&&target.status==='blocked'||['sending','uncertain'].includes(target.status)&&target.pendingDigest&&target.pendingKey)
+        confirmed=await reconcile({silent:true,onlyUncertain:true,includeBlocked:!receiptsOnly,groupId:target.groupId,receiptsOnly})||confirmed;
     }
     return confirmed;
   }
