@@ -1,0 +1,33 @@
+name: Check deployed LIVE memo and song selection
+on:
+  push:
+    branches: [work/public-live-memo-dec2]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/install-test-browsers.sh
+      - run: node tests/published-assets.cjs
+      - name: Open the deployed app and exercise LIVE memo, picker, receipt UI and reload
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          NODE_PATH="$RUNNER_TEMP/utacheck-browser/node_modules" node <<'JS'
+          const {checkPublicationStatus}=require('./tests/publication-status-browser-helper.cjs');
+          const fs=require('node:fs'),p=require('playwright')[process.env.ENGINE];
+          (async()=>{for(const width of [320,390]){
+            const ctx=await p.launchPersistentContext(fs.mkdtempSync('/tmp/qa-'),{headless:true,viewport:{width,height:844},serviceWorkers:'block'});
+            try{
+              const url='https://gogojoe312-max.github.io/utacheck/';
+              await ctx.route('**/*',r=>new URL(r.request().url()).origin===new URL(url).origin&&r.request().method()==='GET'?r.continue():r.abort());
+              const page=await ctx.newPage();await page.goto(url);await page.waitForFunction(()=>normalStartupInitialized);
+              console.log(process.env.ENGINE,width,await checkPublicationStatus(page,width,{screenshot:async()=>{}}));
+            }finally{await ctx.close()}
+          }})().catch(e=>{console.error(e);process.exitCode=1})
+          JS
