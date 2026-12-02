@@ -1,0 +1,23 @@
+name: Verify LIVE memo and receipt changes
+on:
+  push:
+    branches: [work/prepare-live-memo-dec2]
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: node prepare-dec2.cjs
+      - run: |
+          git config user.name github-actions
+          git config user.email actions@users.noreply.github.com
+          git read-tree 2dd484d2a1817d5a3a88223f5defce4f976750e8
+          git add app.js recovery-delivery.js index.html sw.js tests
+          c=$(git commit-tree "$(git write-tree)" -p 2dd484d2a1817d5a3a88223f5defce4f976750e8 -m "Keep LIVE memo input responsive, reconcile pending receipts and open songs directly")
+          git push origin "$c:refs/heads/work/live-memo-result-${GITHUB_RUN_ID}"
+          rg -n 'data-act=.picker.|song-heading|commitFields' tests | cut -c1-230 | head -140 || true
+      - run: node --test --test-reporter=tap tests/*.test.cjs >/tmp/tests || { grep -A28 '^not ok' /tmp/tests; exit 1; }
