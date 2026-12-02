@@ -22,7 +22,7 @@ async function checkPublicationStatus(page,width,{screenshot}){
  assert.equal(await status.textContent(),' ・ 配信内容を確認済み');
  assert.equal(await page.evaluate(()=>publicationStatusText()),'配信保留（1件）');
  for(const gid of ['rosy','ocha']){
-  await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="jumpshow"][data-id="'+gid+'-show"]').click();await page.locator('.mask [data-act="cancel"]').click();
+  await page.locator('[data-act="songpicker"]').click();await page.locator('[data-act="picker"]').click();await page.locator('.mask [data-act="jumpshow"][data-id="'+gid+'-show"]').click();await page.locator('.mask [data-act="cancel"]').click();
   assert.equal(await page.locator('[data-push-state]').textContent(),gid==='ocha'?' ・ 配信内容を確認済み':' ・ 配信保留（1件）');
  }
  await page.evaluate(()=>{window.keptStatusLyric=document.querySelector('.scroll');S.groups[0].publishKeyPending=true;renderPublishStatus();});

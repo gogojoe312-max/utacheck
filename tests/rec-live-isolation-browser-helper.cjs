@@ -35,7 +35,7 @@ async function checkRecLiveIsolation(page,width,{screenshot,receive,append,ancho
   await screenshot(page,width,'rec-only-live-settings-'+suffix);
   assert.equal(await page.locator('[data-act="useshow"][data-id="qa-empty-rec-show"]').count(),0,'An empty restored REC row is not a LIVE performance');
   assert(!(await page.locator('[data-act="showfilter"]').allTextContents()).some(t=>/合成REC/.test(t)),'REC-only groups must not appear in the actual LIVE artist controls');
-  await page.locator('[data-act="go-live"]').first().click();await page.locator('[data-act="picker"]').click();
+  await page.locator('[data-act="go-live"]').first().click();await page.locator('[data-act="songpicker"]').click();await page.locator('[data-act="picker"]').click();
   assert.equal(await page.locator('.mask [data-act="showfilter"][data-id="qa-rec-only-fresh"]').count(),0);
   assert.equal(await page.locator('.mask [data-act="showfilter"][data-id="dot-group"]').count(),0);
   await screenshot(page,width,'rec-only-live-performance-picker-'+suffix);
