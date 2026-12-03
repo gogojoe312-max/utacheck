@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 async function checkMemberLinkSwitch(page,width,{screenshot,transitionOnly=false}){
  const saved=await page.evaluate(async()=>{document.activeElement?.blur();await saveNow();return {state:JSON.stringify(S),ui:JSON.stringify(U),hold:startupRecoveryNetworkHold,url:location.href};});
  const base=saved.url.split('#')[0],src={ocha:'https://gist.githubusercontent.com/qa/'+'1'.repeat(32)+'/raw/utacheck.json',rosie:'https://gist.githubusercontent.com/qa/'+'2'.repeat(32)+'/raw/utacheck.json'};
- const link=key=>base+'#g='+Buffer.from(JSON.stringify({src:src[key]})).toString('base64url');
+ const link=key=>{const url=new URL(base);url.searchParams.set('openShow','r-current');url.hash='g='+Buffer.from(JSON.stringify({src:src[key]})).toString('base64url');return url.href;};
  const routes=[],releases=[];let blocked='',fail='',seen={},wires;
  const waitSeen=async key=>{for(let i=0;i<80&&!seen[key];i++)await page.waitForTimeout(25);assert(seen[key],'The requested source must be fetched');};
  try{
@@ -35,7 +35,7 @@ async function checkMemberLinkSwitch(page,width,{screenshot,transitionOnly=false
    try{if(!sessionStorage.getItem('qa-member-link-watch'))return;}catch(_){return;}
    window.__linkFrames=[];let last='';const capture=()=>{const text=document.querySelector('#app')?.innerText||'';if(text&&text!==last){__linkFrames.push(text);last=text;}};new MutationObserver(capture).observe(document,{childList:true,subtree:true});document.addEventListener('DOMContentLoaded',capture);
   });
-  await page.goto('about:blank');await page.goto(link('rosie'));await page.waitForFunction(()=>typeof S!=='undefined'&&S.srcGroup==='ロージークロニクル'&&normalStartupInitialized);await page.waitForSelector('#summary-show');
+  await page.goto('about:blank');await page.goto(link('rosie'));await page.waitForFunction(()=>typeof S!=='undefined'&&S.srcGroup==='ロージークロニクル'&&normalStartupInitialized);await page.waitForSelector('#summary-show');assert.equal(await page.locator('[data-owner-show-waiting],[data-act="owner-show-open"]').count(),0,'Member links must take precedence over owner show navigation');
   const privateData=await page.evaluate(()=>JSON.stringify([S.rsongs,S.recs,S.plan]));
   await page.evaluate(()=>sessionStorage.setItem('qa-member-link-watch','yes'));blocked='ocha';seen={};await page.goto('about:blank');await page.goto(link('ocha'));await page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);await waitSeen('ocha');await screenshot(page,width,'member-ocha-open-first-frames');
   assert(!(await page.evaluate(()=>__linkFrames)).some(text=>/ロージー用|ロージークロニクル|橋田/.test(text)),'OCHA URL must never paint the cached Rosie show, notes, or member selector, even before reception');assert.equal(await page.locator('[data-member-link-loading]').count(),1);assert.equal(await page.evaluate(()=>S.srcGroup),'ロージークロニクル','The previous received copy remains preserved while the new source is pending');
