@@ -79,7 +79,7 @@
   const names=groups.filter(g=>g.id&&(adapters.groupDisplayName?adapters.groupDisplayName(g):g.name)===groupName);
   const showsById=new Map(shows.map(sw=>[sw.id,sw]));
   if(showsById.size!==shows.length)fail('ADDITION_CONFLICT');
-  const evidence=new Map(names.map(group=>[group.id,new Set()]));
+  const evidence=new Map(names.map(group=>[group.id,new Set()])),boundLiveGroups=new Set();
   for(const song of songs){
    const sw=showsById.get(song.showId);
    if(!sw||sw.hidden||sw.recoverySource==='original-workbooks'||song.hidden||song.recoveredFromOriginalExcel)continue;
@@ -91,38 +91,73 @@
    if(explicit.size!==1)continue;
    const groupId=[...explicit][0],scoped=evidence.get(groupId);
    if(!scoped)continue;
+   boundLiveGroups.add(groupId);
    // A restored roster can omit people who still have assignments in this song.
    const collect=ids=>{if(Array.isArray(ids))for(const memberId of ids)scoped.add(memberId);};
    collect(song.roster);
    for(const ids of Object.values(song.blocks||{}))collect(ids);
    for(const line of song.lines||[]){collect(line?.parts);collect(line?.main);collect(line?.extra);}
   }
-  const candidates=names.filter(g=>evidence.get(g.id)?.size);
+  const withPeople=names.filter(g=>evidence.get(g.id)?.size);
+  // An explicitly named, unique LIVE group can receive its first populated roster.
+  // A REC-only registration with the same display name is never a fallback.
+  const recordingGroups=new Set([...(current.rsongs||[]).map(song=>song.groupId),
+   ...Object.values(current.recordingUpdateHeads||{}).map(head=>head?.groupId)]);
+  const withSongs=names.filter(g=>boundLiveGroups.has(g.id));
+  const candidates=withPeople.length?withPeople:withSongs.length?withSongs:names.filter(g=>!g.recordingOnly&&!recordingGroups.has(g.id));
   if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)fail('ADDITION_CONFLICT');
-  const group=candidates[0],scoped=evidence.get(group.id),byName=new Map();
-  const scopedMembers=members.filter(member=>scoped.has(member.id)),selectedIds=new Set();
+  const group=candidates[0],scoped=evidence.get(group.id),newMembers=[],resolved=new Map();
+  const scopedMembers=members.filter(m=>scoped.has(m.id)||m.preparedLiveGroupId===group.id);
+  const memberIdCounts=new Map();
+  for(const member of members)memberIdCounts.set(member.id,(memberIdCounts.get(member.id)||0)+1);
   const artistKey=value=>value.normalize('NFKC').replace(/\s/g,'').toLowerCase();
-  const scopedKey=name=>{
-   if(typeof name!=='string'||!adapters.memberNameKey)return null;
-   const qualifier=name.normalize('NFKC').match(/\(([^()]*)\)\s*$/);
-   if(qualifier&&artistKey(qualifier[1])!==artistKey(groupName))return null;
-   return adapters.memberNameKey(name);
+  const ocha=artistKey(groupName)==='ochanorma';
+  const spellingKey=name=>{
+   if(typeof name!=='string')return '';
+   const normalized=name.normalize('NFKC'),qualifier=normalized.match(/\(([^()]*)\)\s*$/);
+   if(qualifier&&artistKey(qualifier[1])!==artistKey(groupName))return normalized.replace(/\s/g,'');
+   const key=adapters.memberNameKey?adapters.memberNameKey(name):normalized.replace(/﨑/g,'崎').replace(/\s/g,'');
+   if(ocha&&/^[斉齊斎齋]藤$/.test(key))return '斉藤';
+   if(ocha&&key==='廣本')return '広本';
+   return key;
   };
+  const declared=new Map();
   for(const name of memberNames){
-   // Keep the exact source ID when older data contains both 西﨑 and 西崎.
-   // Only an unambiguous, full normalized name can bridge a legacy spelling.
-   let found=scopedMembers.filter(member=>member.name===name);
-   if(!found.length){
-    const key=scopedKey(name);
-    if(key)found=scopedMembers.filter(member=>scopedKey(member.name)===key);
-   }
-   if(found.length!==1||!id(found[0].id)||members.filter(member=>member.id===found[0].id).length!==1||selectedIds.has(found[0].id))fail('UNKNOWN_MEMBER');
-   selectedIds.add(found[0].id);
-   byName.set(name,found[0]);
+   const key=spellingKey(name);
+   if(!declared.has(key))declared.set(key,name);
+   else if(declared.get(key)!==name)declared.set(key,null);
   }
-  const addMember=name=>{
-   const member=byName.get(name);
-   if(!member)fail('UNKNOWN_MEMBER');
+  const sourceMember=name=>{
+   if(!named(name))fail('INVALID_OPERATION');
+   const key=spellingKey(name);
+   const formal=ocha&&key==='西崎'?'西﨑':ocha&&['斉藤','広本'].includes(key)?key:declared.get(key)||name;
+   if(resolved.has(formal))return resolved.get(formal);
+   // An unambiguous exact saved name wins over alternate kanji in old shows.
+   // Never choose the first of several existing IDs for the same singer.
+   const exact=scopedMembers.filter(member=>member.name===formal);
+   const matches=exact.length?exact:scopedMembers.filter(member=>spellingKey(member.name)===key);
+   const match=matches.length===1?matches[0]:null;
+   // Existing local IDs can contain Unicode. Check the native state format.
+   let member=match&&typeof match.id==='string'&&match.id&&!/[|\x00-\x1f]/.test(match.id)&&memberIdCounts.get(match.id)===1?match:null;
+   if(!member){
+    // Stable for the group and source name across retries and subsequent shows.
+    // If an unrelated record already owns the ID, leave it intact.
+    let hash=2166136261;
+    const identity=JSON.stringify([group.id,formal]);
+    for(let i=0;i<identity.length;i++)hash=Math.imul(hash^identity.charCodeAt(i),16777619);
+    const stem='live-member-'+(hash>>>0).toString(36);
+    let suffix=0,localId=stem;
+    while(memberIdCounts.has(localId)){
+     const previous=members.find(m=>m.id===localId&&m.preparedLiveGroupId===group.id&&m.name===formal);
+     if(previous&&memberIdCounts.get(localId)===1){member=previous;break;}
+     localId=stem+'-'+(++suffix);
+    }
+    if(!member){
+     member={id:localId,name:formal,preparedLiveGroupId:group.id};
+     newMembers.push(member);memberIdCounts.set(localId,1);scopedMembers.push(member);
+    }
+   }
+   resolved.set(formal,member);
    return member;
   };
 
@@ -172,14 +207,20 @@
     ||!p.lines.some(row=>row[1].trim()))fail('INVALID_OPERATION');
    // Use the native import with an isolated member lookup. This retains Excel
    // cells, block boundaries, continuation rows and the native song signature.
+   const spellings=new Map();
+   const addMember=name=>{
+    const member=sourceMember(name);
+    if(item.originalSha256)spellings.set(name,member);
+    return member;
+   };
    const built=adapters.buildSong(p,{addMember,uid:()=>item.id});
    if(!built||built.id!==item.id||built.lines?.length!==p.lines.length)fail('INVALID_OPERATION');
-   const originalMembers=item.originalSha256?[...byName].filter(([name,member])=>member.name!==name&&built.roster.includes(member.id))
-    .map(([name,member])=>[member.id,member.name,name]):[];
+   const originalMembers=[...spellings].map(([name,member])=>[member.id,member.name,name]);
    return {...built,groupId:group.id,showId:show.id,take:1,...(item.originalSha256?{preparedOriginalSha256:item.originalSha256}:{}),
     ...(originalMembers.length?{preparedWorkbookMembers:originalMembers}:{})};
   });
-  return {state:{...current,shows:[...shows,{...show,groupId:group.id,nopub:true}],songs:[...songs,...added]},shows:1,songs:added.length};
+  return {state:{...current,members:newMembers.length?members.concat(newMembers):members,
+   shows:[...shows,{...show,groupId:group.id,nopub:true}],songs:[...songs,...added]},shows:1,songs:added.length};
  }
  function mergeLive(current,packet){
   only(packet,['app','version','group','show','members','songs'],['source']);

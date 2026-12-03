@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.91";
+const APP_VER = "16.41.58.92";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -5603,22 +5603,43 @@ function excelSourceCandidates(so) {
 function originalExcelLayout(so, resolveName = id => member(id)?.name, original, verifiedDigest) {
   if (!so || !so.sheetName || !Array.isArray(so.lines) || !so.lines.some(l => l.t && l.lcell)) return "";
   const text = value => String(value == null ? "" : value);
-  // Compare the source spelling only for the exact person resolved when this workbook was received.
-  const bindings = verifiedDigest && so.preparedOriginalSha256 === verifiedDigest && Array.isArray(so.preparedWorkbookMembers) ? so.preparedWorkbookMembers : null;
-  const named = ids => (ids || []).map(id => {
-    const name = resolveName(id);
-    if (typeof name !== "string" || !name) throw new Error("元Excelの担当名を確認できません。");
-    if (bindings) {
-      const matched = bindings.find(binding => binding[0] === id && binding[1] === name);
-      if (matched) return matched[2];
-      if (bindings.some(binding => binding[2] === name && binding[0] !== id)) throw new Error("元Excelの担当者IDが一致しません。");
+  // Multiple workbook spellings may refer to one saved singer. Check the
+  // explicit bindings for this workbook on each row before comparing labels.
+  const bindings = new Map();
+  if (verifiedDigest && so.preparedOriginalSha256 === verifiedDigest && Array.isArray(so.preparedWorkbookMembers)) {
+    for (const binding of so.preparedWorkbookMembers) {
+      if (!Array.isArray(binding) || binding.length !== 3) return "";
+      const [id, storedName, sourceName] = binding;
+      if (!id || !storedName || !sourceName || (bindings.has(sourceName) && bindings.get(sourceName).id !== id)) return "";
+      bindings.set(sourceName, {id,storedName});
     }
-    return name;
-  }).sort();
+  }
+  const named = (ids = [], sourceNames) => {
+    const people = ids.map(id => {
+      const name = resolveName(id);
+      if (typeof name !== "string" || !name) throw new Error("元Excelの担当名を確認できません。");
+      return {id,name};
+    });
+    if (!bindings.size || !Array.isArray(sourceNames)) return people.map(person => person.name).sort();
+    const sourceCounts = new Map();
+    for (const name of sourceNames) {
+      const entry = bindings.get(name);
+      const matches = people.filter(person => entry ? person.id === entry.id && person.name === entry.storedName : person.name === name);
+      if (!matches.length || matches.some(person => person.id !== matches[0].id)) return null;
+      const id = matches[0].id;
+      sourceCounts.set(id, (sourceCounts.get(id) || 0) + 1);
+    }
+    for (const {id} of people) {
+      const count = sourceCounts.get(id);
+      if (!count) return null;
+      sourceCounts.set(id, count - 1);
+    }
+    return sourceNames.slice().sort();
+  };
   const pairs = obj => Object.keys(obj || {}).sort().map(k => [k, obj[k]]);
   return JSON.stringify({
     sheet:so.sheetName, micSheet:so.micSheet || "", micMap:pairs(so.micMap),
-    blocks:Object.keys(so.blocks || {}).sort().map(k => [k,named(so.blocks[k])]),
+    blocks:Object.keys(so.blocks || {}).sort().map(k => [k,named(so.blocks[k],original?.blocks?.[k])]),
     blockCells:pairs(so.blockCells), blockRows:(so.blockRows || []).map(r => [r.b,r.ncell || "",r.lcell || ""]),
     // An empty separator has no editable Excel content. Older imports chose
     // different empty cells at a printed-column break for the same separator.
@@ -5630,7 +5651,7 @@ function originalExcelLayout(so, resolveName = id => member(id)?.name, original,
       // Older publications omitted the gray-fill-derived cut marker. Infer it
       // only for comparison when absent; never change the saved song or accept
       // a contradictory explicit marker. Lyrics, owners and cells still match.
-      text(l.extraCell),text(l.extraRaw),heading ? false : !!l.cont,!!(l.sourceCut ?? l.cut ?? original?.lines[i]?.cut),heading ? [] : named(l.parts)];
+      text(l.extraCell),text(l.extraRaw),heading ? false : !!l.cont,!!(l.sourceCut ?? l.cut ?? original?.lines[i]?.cut),heading ? [] : named(l.parts,original?.lines?.[i]?.parts)];
     })
   });
 }

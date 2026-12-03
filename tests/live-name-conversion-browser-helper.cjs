@@ -1,0 +1,104 @@
+'use strict';
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+
+async function checkLiveNameConversion(page,width,{screenshot}) {
+  const groupId = 'qa-name-group', groupName = 'OCHA NORMA', showId = 'qa-name-show';
+  const books = await page.evaluate(async ({groupId,groupName}) => {
+    S.groups.push({id:groupId,name:groupName,gistId:'d'.repeat(32)});
+    const registered = [
+      {id:'qa-saito',name:'斎藤'}, {id:'qa-ambiguous-1',name:'合丁'},
+      {id:'qa-ambiguous-2',name:'合丁'}, {id:'qa-foreign',name:'北原'},
+    ];
+    S.members.push(...registered);
+    for (const [id, group, roster] of [['qa-name-anchor',groupId,registered.slice(0,3).map(m=>m.id)],
+      ['qa-name-foreign','qa-stage-group',['qa-foreign']]]) {
+      S.shows.push({id,groupId:group,name:id,ts:1});
+      const so = {id:id+'-song',groupId:group,showId:id,title:id,take:1,roster,
+        blocks:{},lines:[{t:'以前からある合成の歌詞',parts:roster.slice()}]};
+      so.sig = songSig(so); S.songs.push(so);
+    }
+    Object.assign(S,{viewer:false,recMode:false,showId:'qa-name-anchor',groupId});
+    Object.assign(U,{view:'setup',showFilter:groupId,songIdx:0,sheet:null,menu:null,picker:false,overview:false});
+    recordingInboxProfileRequired=true; recordingInboxOwner={canWrite:true};
+    recordingInboxIntegration=setupRecordingInboxIntegration(); startupRecoveryNetworkHold=true;
+    renderPointers.clear(); scrollingUntil=0; render(true); save(); await saveNow();
+    const files=[];
+    for (const [index,spelling] of ['斉藤','斎藤'].entries()) {
+      const rows = [['','作詞：合成'],[spelling,'表記違いの歌詞'+index],['北原','未登録の担当の歌詞'+index],
+        ['合丁','同名の担当の歌詞'+index],['客演','別の担当の歌詞'+index]];
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(rows),'歌割');
+      const bytes=new Uint8Array(XLSX.write(wb,{type:'array',bookType:'xlsx'}));
+      files.push({app:'utacheck-original-excel',version:1,name:'合成演目'+index+'.xlsx',size:bytes.length,
+        sha256:await startupExcelDigest(bytes),base64:btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''))});
+    }
+    return files;
+  },{groupId,groupName});
+  const op=(id,type,packet)=>({id,type,packet,sha256:createHash('sha256').update(JSON.stringify(packet)).digest('hex')});
+  const add=op('qa-name-op','live-addition',{app:'utacheck-live-addition',version:2,
+    target:{groupName,memberNames:['斉藤','北原','合丁']},
+    show:{id:showId,name:'合成の追加公演（表記違い）',date:'2031-03-05',ts:Date.UTC(2031,2,5)},
+    songs:books.map((b,i)=>({id:'qa-remap-song-'+i,title:'合成演目'+i,originalSha256:b.sha256}))});
+  const operations=[add,...books.map((b,i)=>op('qa-name-file-'+i,'original-excel',b))];
+  const previousIds=await page.evaluate(()=>S.members.map(p=>p.id));
+  const preserved=()=>page.evaluate(({previousIds,showId})=>JSON.stringify({
+    groups:S.groups,members:S.members.filter(m=>previousIds.includes(m.id)),shows:S.shows.filter(s=>s.id!==showId),
+    songs:S.songs.filter(s=>s.showId!==showId),rsongs:S.rsongs,notes:S.notes,recs:S.recs,plan:S.plan,
+    scope:S.groupId,publication:publicationData('qa-name-group').shows.map(s=>s.id),
+  }),{previousIds,showId});
+  const before=await preserved();
+  // Restore the previous release's held result. A held operation has no applied receipt.
+  await page.evaluate(async operations=>{
+    const sourceSha='c'.repeat(40), manifest={app:'utacheck-private-preparation',version:1,owner:'gogojoe312-max',
+      revision:'qa-name-retry',createdAt:'2031-03-05T00:00:00Z',operations};
+    const key='private-preparation:results:v1',clientId='device-'+'c'.repeat(32);
+    const report=PreparationResults.build({state:S,manifest,sourceSha,clientId,sequence:1,appVersion:'16.41.58.91',
+      outcomes:{'qa-name-op':{status:'held',code:'UNKNOWN_MEMBER'}}});
+    const comparable={...report}; delete comparable.observedAt; delete comparable.sequence;
+    await idbPut(key,{clientId,sequence:1,digest:await PrivatePreparation.digest(comparable),report});
+    const reportResult=async ({report})=>({status:'confirmed',sequence:report.sequence});
+    const source={read:async()=>({status:'ready',sourceSha,manifest}),report:reportResult};
+    window.PrivatePreparationSource=window.ProgressPreparationSource=window.PreparationRelaySource=source;
+    window.PreparationResults={...window.PreparationResults,relayReport:reportResult};
+  },operations);
+  assert.equal(await page.evaluate(()=>!!S.privatePreparations?.['qa-name-op']),false);
+  const statusPanel=page.locator('details').filter({has:page.locator('summary',{hasText:'公演の受信状況'})}).last();
+  await statusPanel.locator(':scope > summary').click();
+  await statusPanel.locator('[data-act="private-preparation-check"]').click();
+  await page.waitForFunction(()=>!!S.privatePreparations?.['qa-name-op'] && !PrivatePreparationUI.isReceiving());
+  const snapshot=()=>page.evaluate(async ({previousIds,showId})=>{
+    const songs=S.songs.filter(so=>so.showId===showId);
+    const files=[];
+    for(const song of songs){
+      const blob=await getClip('xls:'+song.xlsSourceId);
+      files.push(blob instanceof Blob && await inspectOriginalExcel(song,blob,{},S) ? await startupExcelDigest(blob) : '');
+    }
+    return {shows:S.shows.filter(sw=>sw.id===showId).length, songs:songs.map(so=>({id:so.id,rows:so.lines.map(l=>l.parts)})),
+      added:S.members.filter(m=>!previousIds.includes(m.id)).map(m=>({id:m.id,name:m.name})),files,
+      applied:S.privatePreparations?.['qa-name-op']?.sha256};
+  },{previousIds,showId});
+  const first=await snapshot();
+  assert.equal(first.shows,1); assert.equal(first.applied,add.sha256);
+  assert.deepEqual(first.files,books.map(b=>b.sha256));
+  assert.deepEqual(first.added.map(m=>m.name).sort(),['北原','合丁','客演'].sort());
+  const idOf=name=>first.added.find(m=>m.name===name).id;
+  const rows=[['qa-saito'],[idOf('北原')],[idOf('合丁')],[idOf('客演')]];
+  assert.deepEqual(first.songs,books.map((_,i)=>({id:'qa-remap-song-'+i,rows})));
+  assert.equal(await preserved(),before);
+  const pin=page.locator('[data-act="owner-show-open"][data-id="'+showId+'"]');
+  await pin.click();
+  for(let i=0;i<books.length;i++){
+    if(i)await page.locator('[data-act="next"]').click();
+    await page.waitForFunction(i=>song()?.id==='qa-remap-song-'+i,i);
+    assert.deepEqual(await page.locator('[data-lyric-line] .txt').allTextContents(),
+      ['表記違いの歌詞','未登録の担当の歌詞','同名の担当の歌詞','別の担当の歌詞'].map(s=>s+i));
+  }
+  await screenshot(page,width,'owner-received-unknown-performers');
+  await page.reload();
+  await page.waitForFunction(()=>normalStartupInitialized);
+  assert.deepEqual(await snapshot(),first,'Reload must preserve all originals and the same scoped performer IDs');
+  assert(!await page.evaluate(showId=>publicationData('qa-name-group').shows.some(sw=>sw.id===showId),showId));
+  return {heldLiveShowReceivedWithMemberConversion:true};
+}
+module.exports={checkLiveNameConversion};

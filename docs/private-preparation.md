@@ -60,13 +60,16 @@ Supported types:
   setlist order, singer assignments or dates belong in the queue.
   A version-2 `utacheck-live-addition` instead appends one non-publishing show
   to an existing LIVE group. The target contains the exact `groupName` and
-  `memberNames` confirmed by the group's LIVE material. The show specifies
+  `memberNames` identifying the intended roster. The show specifies
   `id`, `name`, `date` and `ts`. Each ordered song entry may refer to a workbook
   in the same verified manifest by `id`, `title` and `originalSha256`. On the
   owner device the receiver checks the original bytes and parses the first tab
   with the normal Excel importer. A pinned workbook keeps its own arrangement
-  when an older cut uses the same lyric text and cells. Ambiguous people, group
-  bindings, originals and conflicting show or song identities stay pending.
+  when an older cut uses the same lyric text and cells. The importer reuses a
+  uniquely identified singer in that group, including known spelling variants.
+  If a source name is new or several people match, it creates a separate member
+  in the target group. Each song retains the source spellings for rechecking its
+  workbook. Conflicting groups, originals, shows or songs stay pending.
 - `live-update`: narrow corrections to existing private group/show/song identities,
   with complete before values and no deletion or inferred lyric mapping.
 - `original-excel`: one immutable original workbook per operation. Its packet has
