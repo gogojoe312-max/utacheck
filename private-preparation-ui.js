@@ -241,11 +241,12 @@
   // Track matching inputs across reloads, including deliberate cell edits and
   // new performance/take copies. Notes, recordings and attachment timestamps
   // cannot change which workbook belongs to a song and do not trigger parsing.
-  const keys=['id','title','artist','groupId','showId','take','xlsSourceId','sheetName','micSheet','micMap','blocks','blockCells','blockRows','roster','lines'];
+  const keys=['id','title','artist','groupId','showId','take','xlsSourceId','preparedOriginalSha256','sheetName','micSheet','micMap','blocks','blockCells','blockRows','roster','lines'];
   const title=value=>String(value||'').normalize('NFKC').replace(/\.(xlsx|xls|xlsb)$/i,'').replace(/\s/g,'').toLowerCase();
   const targets=[...(current.songs||[]),...(current.rsongs||[])];
-  const matching=packet?new Set(targets.filter(so=>so.xlsSourceId==='sha256-'+packet.sha256||so.xlsSourceId==='sha256-'+packet.exportFile?.sha256||title(so.title)===title(packet.name)).map(so=>so.id)):null;
-  const songs=items=>(items||[]).filter(so=>(!matching?.size||matching.has(so.id))&&!so.hidden&&Array.isArray(so.lines)&&(so.xls||so.xlsSourceId||so.sheetName||so.lines.some(line=>line.cell||line.lcell)))
+  const eligible=so=>!packet||!so.preparedOriginalSha256||so.preparedOriginalSha256===packet.sha256;
+  const matching=packet?new Set(targets.filter(so=>eligible(so)&&(so.preparedOriginalSha256===packet.sha256||so.xlsSourceId==='sha256-'+packet.sha256||so.xlsSourceId==='sha256-'+packet.exportFile?.sha256||title(so.title)===title(packet.name))).map(so=>so.id)):null;
+  const songs=items=>(items||[]).filter(so=>eligible(so)&&(!matching?.size||matching.has(so.id))&&!so.hidden&&Array.isArray(so.lines)&&(so.xls||so.xlsSourceId||so.sheetName||so.lines.some(line=>line.cell||line.lcell)))
    .map(so=>Object.fromEntries(keys.filter(key=>Object.prototype.hasOwnProperty.call(so,key)).map(key=>[key,so[key]])));
   return PrivatePreparation.digest({originalMatcherVersion:3,songs:songs(current.songs),rsongs:songs(current.rsongs),members:(current.members||[]).map(member=>[member.id,member.name])});
  }
@@ -342,14 +343,50 @@
   }catch(error){if(committed){startupPhase='blocked';setStatus({kind:'unverified'});throw failure('SAVE_UNVERIFIED');}throw error;}
   finally{release?.();releaseGate();applying=false;if(app)app.inert=!recordingInboxCanWrite();}
  }
- function operationAdapters(operations=[]){
-  return {schedule:RecordingScheduleUpdate.apply,recording:mergeRecordingAddition,operations,
+ async function prepareLiveOriginals(operation,operations,isActive){
+  const refs=operation.packet.songs.filter(item=>!Object.prototype.hasOwnProperty.call(item,'parsed'));
+  const hashes=new Set(refs.map(item=>item.originalSha256)),sources=new Map();
+  for(const op of operations){
+   if(op.type!=='original-excel'||!hashes.has(op.packet.sha256))continue;
+   const earlier=sources.get(op.packet.sha256);
+   if(earlier&&(earlier.packet.size!==op.packet.size||earlier.packet.base64!==op.packet.base64))throw failure('LIVE_ORIGINAL_AMBIGUOUS');
+   if(!earlier)sources.set(op.packet.sha256,op);
+  }
+  if(sources.size!==hashes.size)throw failure('LIVE_ORIGINAL_MISSING');
+  const checked=()=>{if(!isActive())throw failure('DEFERRED');};
+  const cache=new Map(),prepared=new Map();
+  for(const item of refs){
+   checked();
+   const sha=item.originalSha256,source=sources.get(sha);
+   if(!cache.has(sha)){
+    const file=source.packet;
+    PrivatePreparation.checkOriginalExcel(file);
+    const bytes=Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0));
+    if(bytes.length!==file.size||await startupExcelDigest(bytes)!==sha)throw failure('LIVE_ORIGINAL_HASH_MISMATCH');
+    checked();
+    if(!startupExcelWithinBudget(bytes))throw failure('LIVE_ORIGINAL_INVALID');
+    // Use the native LIVE parser outside the writer gate, with no editor or
+    // file-picker changes. Only the first worksheet supplies the arrangement.
+    let parsed;
+    try{parsed=await parseXLSX({name:item.title+'.xlsx'},bytes);}
+    catch{throw failure('LIVE_ORIGINAL_INVALID');}
+    cache.set(sha,parsed);
+    await new Promise(resolve=>setTimeout(resolve,0));
+   }
+   checked();
+   prepared.set(item.id,{sha256:sha,parsed:cache.get(sha),sourceId:source.id,sourceHash:source.sha256});
+  }
+  return prepared;
+ }
+ function operationAdapters(operations=[],preparedLiveSongs){
+  return {schedule:RecordingScheduleUpdate.apply,recording:mergeRecordingAddition,operations,preparedLiveSongs,
+   buildSong:typeof buildSong==='function'?buildSong:undefined,groupDisplayName:typeof groupDisplayName==='function'?groupDisplayName:undefined,
    recordingUpdate:(current,packet,context)=>{
     if(typeof root.RecordingPreparationUpdate?.apply!=='function')throw failure('REC_UPDATE_UNSUPPORTED');
     return root.RecordingPreparationUpdate.apply(current,packet,context);
    }};
  }
- async function applyOne(operation,token,sourceSha,localSource,operations=[]){
+ async function applyOne(operation,token,sourceSha,localSource,operations=[],preparedLiveSongs){
   if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
   const receipt=S.privatePreparations?.[operation.id];
   if(receipt){if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)throw failure('OPERATION_ID_REUSED');return false;}
@@ -362,7 +399,7 @@
    const original=JSON.stringify(S),revision=stateRevision,view=JSON.stringify(U);
    const selectedSongId=!S.recMode && typeof song==='function' ? song()?.id : null;
    const active=()=>startupPhase==='ready'&&recordingInboxCanWrite()&&recordingInboxOwner?.canWrite&&!document.hidden&&sourceToken()===token&&stateRevision===revision&&JSON.stringify(S)===original&&JSON.stringify(U)===view&&!REC&&!recordingStartPending&&!recordingFinalizePending&&!pitchStartPending&&!saving&&!syncing&&!manualSync&&!backupInFlight&&!publishInFlight&&!U.busy&&!U.importing&&!U.sheet&&!U.menu&&!U.showRecovery;
-   const next=PrivatePreparation.apply(S,operation,operationAdapters(operations)).state;
+   const next=PrivatePreparation.apply(S,operation,operationAdapters(operations,preparedLiveSongs)).state;
    const slots=await Promise.all([idbGet('state:0'),idbGet('state:1')]),hold=await idbGet('recovery:network-hold:v1'),legacy=localStorage.getItem(KEY);
    if(!active())throw failure('DEFERRED');
    if(localSource){
@@ -373,7 +410,7 @@
     const matched=fresh.operations.find(op=>op.id===operation.id);
     if(!matched||JSON.stringify(matched)!==JSON.stringify(operation))throw failure('PREPARATION_SOURCE_CHANGED');
     if(!active())throw failure('DEFERRED');
-   }else if(root.ProgressPreparationSource||['material-update','recording-song','recording-update'].includes(operation.type)){
+   }else if(root.ProgressPreparationSource||['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2){
     const fresh=await readSource({...config,token,isActive:active});
     if(fresh.status!=='ready'){
      const code=fresh.code||'FETCH_FAILED';
@@ -381,7 +418,15 @@
      const error=failure('PREPARATION_SOURCE_RECHECK_FAILED');error.sourceCode=code;error.sourceStage=fresh.stage;throw error;
     }
     if(fresh.sourceSha!==sourceSha)throw failure('PREPARATION_SOURCE_CHANGED');
-    await PrivatePreparation.validate(fresh.manifest,config.owner);
+    const verified=await PrivatePreparation.validate(fresh.manifest,config.owner);
+    if(preparedLiveSongs){
+     const byId=new Map(verified.operations.map(op=>[op.id,op]));
+     if(byId.get(operation.id)?.sha256!==operation.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
+     for(const entry of preparedLiveSongs.values()){
+      const source=byId.get(entry.sourceId);
+      if(source?.type!=='original-excel'||source.sha256!==entry.sourceHash||source.packet.sha256!==entry.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
+     }
+    }
     if(!active())throw failure('DEFERRED');
    }
    const nextRaw=JSON.stringify(packState(next));recoveryValidateCloudState(JSON.parse(nextRaw));
@@ -463,7 +508,9 @@
    // Same-day corrections and dates we cannot compare still wait.
    const futureAddition=op=>op.type==='recording-addition'&&Array.isArray(op.packet.plan?.slots)&&op.packet.plan.slots.length>0
     &&activeSlots.every(current=>/^\d{4}-\d{2}-\d{2}$/.test(current.date||'')&&op.packet.plan.slots.every(next=>/^\d{4}-\d{2}-\d{2}$/.test(next.date||'')&&next.date>current.date));
-   const eligible=unapplied.filter(op=>!activePlan||['recording-song','original-excel','recording-update'].includes(op.type)||futureAddition(op));
+   // Adding a separate LIVE show cannot change the active REC slot or its material.
+   const eligible=unapplied.filter(op=>!activePlan||['recording-song','original-excel','recording-update'].includes(op.type)
+    ||op.type==='live-addition'&&op.packet.version===2||futureAddition(op));
    const pending=eligible;
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
@@ -472,9 +519,22 @@
    for(const operation of pending.filter(op=>op.type!=='original-excel')){
     // Check each independent addition against the current device. An older
     // conflicting packet must not keep a later, unrelated session out forever.
-    currentOperation=operation;try{PrivatePreparation.apply(S,operation,operationAdapters(manifest.operations));}
-    catch(error){if(error.preparationCode==='OPERATION_ID_REUSED')throw error;outcomes[operation.id]={status:'held',code:error.preparationCode||'PREPARATION_CONFLICT'};if(!firstConflict)firstConflict={code:outcomes[operation.id].code,operationTitle:operation.packet?.songs?.[0]?.title||operation.packet?.song?.title||operation.id};conflicts++;continue;}
-    if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations)){count++;if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;}
+    currentOperation=operation;let preparedLiveSongs;
+    try{
+     try{PrivatePreparation.apply(S,operation,operationAdapters(manifest.operations));}
+     catch(error){
+      if(error.preparationCode!=='LIVE_ORIGINAL_NOT_PREPARED')throw error;
+      const before=S,revision=stateRevision;
+      preparedLiveSongs=await prepareLiveOriginals(operation,manifest.operations,()=>S===before&&stateRevision===revision&&ready()&&sourceToken()===token);
+      PrivatePreparation.apply(S,operation,operationAdapters(manifest.operations,preparedLiveSongs));
+     }
+    }catch(error){
+     if(['OPERATION_ID_REUSED','DEFERRED'].includes(error.preparationCode))throw error;
+     outcomes[operation.id]={status:'held',code:error.preparationCode||'PREPARATION_CONFLICT'};
+     if(!firstConflict)firstConflict={code:outcomes[operation.id].code,operationTitle:operation.packet?.songs?.[0]?.title||operation.packet?.song?.title||operation.id};
+     conflicts++;continue;
+    }
+    if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations,preparedLiveSongs)){count++;if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;}
    }
    const currentTitles=new Set((S.songs||[]).filter(so=>so.showId===S.showId).map(so=>String(so.title).normalize('NFKC').replace(/\s/g,'')));
    const priority=op=>op.packet.displayCuts?0:currentTitles.has(op.packet.name.normalize('NFKC').replace(/\.(xlsx|xls|xlsb)$/i,'').replace(/\s/g,''))?1:2;

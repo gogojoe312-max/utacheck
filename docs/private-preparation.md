@@ -58,6 +58,15 @@ Supported types:
 - `live-addition`: new private group/show/member/song identities, append-only.
   Show dates and source lyrics must already be confirmed. No inferred song cuts,
   setlist order, singer assignments or dates belong in the queue.
+  A version-2 `utacheck-live-addition` instead appends one non-publishing show
+  to an existing LIVE group. The target contains the exact `groupName` and
+  `memberNames` confirmed by the group's LIVE material. The show specifies
+  `id`, `name`, `date` and `ts`. Each ordered song entry may refer to a workbook
+  in the same verified manifest by `id`, `title` and `originalSha256`. On the
+  owner device the receiver checks the original bytes and parses the first tab
+  with the normal Excel importer. A pinned workbook keeps its own arrangement
+  when an older cut uses the same lyric text and cells. Ambiguous people, group
+  bindings, originals and conflicting show or song identities stay pending.
 - `live-update`: narrow corrections to existing private group/show/song identities,
   with complete before values and no deletion or inferred lyric mapping.
 - `original-excel`: one immutable original workbook per operation. Its packet has

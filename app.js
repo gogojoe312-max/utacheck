@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.89";
+const APP_VER = "16.41.58.90";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2829,6 +2829,7 @@ function addMember(name) {
 // rows: [[label, text], ...]  label "→" は上の行の続き、["",""] は段落の切れ目
 function buildSong(parsed, local) {
   const addName=local?.addMember||addMember, makeSongId=local?.uid||uid;
+  const namesOf = local?.namesOf || splitNames;
   const groups = {};
   Object.keys(parsed.groups || {}).forEach((k) => { groups[k] = (parsed.groups[k] || []).map((n) => addName(n).id); });
 
@@ -2840,7 +2841,7 @@ function buildSong(parsed, local) {
   (parsed.lines || []).forEach((r) => {
     const label = (r[0] || "").trim();
     if (!label || label === "→" || /^(?:全|zenn\b)/i.test(label)) return;
-    splitNames(label).forEach((k) => { if (!groups[k]) put(addName(k).id); });
+    namesOf(label).forEach((k) => { if (!groups[k]) put(addName(k).id); });
   });
 
   let carry = [];
@@ -2854,7 +2855,7 @@ function buildSong(parsed, local) {
       return {label:"",raw:"",labelRaw:"",t,parts:[],main:[],extra:[],cell:r[2] || "",lcell:r[3] || "",...(r[8] === 'cut' ? {cut:1} : {})};
     }
     const exIds = [];
-    if (exRaw) splitNames(exRaw.replace(/(ハモ|ハーモニー|コーラス|ｺｰﾗｽ|Cho|cho)/gi, " ")).forEach((k) => {
+    if (exRaw) namesOf(exRaw.replace(/(ハモ|ハーモニー|コーラス|ｺｰﾗｽ|Cho|cho)/gi, " ")).forEach((k) => {
       (groups[k] || [addName(k).id]).forEach((n) => { if (!exIds.includes(n)) exIds.push(n); });
     });
     if (label === "→") {
@@ -2869,15 +2870,15 @@ function buildSong(parsed, local) {
       // 「全（広本以外）」のような書き方は、その人を外す
       const ex = label.match(/[（(]([^）)]*)以外[）)]/);
       if (ex) {
-        const out2 = splitNames(ex[1]).map((n) => addName(n).id);
+        const out2 = namesOf(ex[1]).map((n) => addName(n).id);
         parts = parts.filter((p) => !out2.includes(p));
       }
       // 「全（広本以外）・広本」のように後ろに名前が続く場合（ハモなど）は足す
-      splitNames(label).filter((n) => !/^(?:全|zenn\b)/i.test(n)).forEach((k) => {
+      namesOf(label).filter((n) => !/^(?:全|zenn\b)/i.test(n)).forEach((k) => {
         (groups[k] || [addName(k).id]).forEach((n) => { if (!parts.includes(n)) parts.push(n); });
       });
     }
-    else splitNames(label).forEach((k) => {
+    else namesOf(label).forEach((k) => {
       if (groups[k]) groups[k].forEach((n) => parts.push(n));
       else parts.push(addName(k).id);
     });
@@ -2890,6 +2891,7 @@ function buildSong(parsed, local) {
   const so = { id: makeSongId(), title: parsed.title || "無題", credit: parsed.credit || "", lines,
     roster, blocks: groups, blockCells: parsed.groupCells || {}, blockRows: parsed.groupRows || [], sheetName: parsed.sheetName || "",
     micSheet: parsed.micSheet || "", micMap: parsed.micMap || null };
+  if (parsed.useWorkbookArrangement === true) so.useWorkbookArrangement = true;
   // Section markers are optional in older publications. Preserve explicit names only.
   (Array.isArray(parsed.sections) ? parsed.sections : []).forEach(section => {
     if (Number.isInteger(section.lineIdx) && lines[section.lineIdx] && typeof section.name === "string" && section.name.trim()) {
@@ -2948,9 +2950,13 @@ function stripParens(t) {
     return s.length <= 3 && /[぀-ヿ㐀-䶿一-鿿豈-﫿]/.test(s) ? s : "";
   });
 }
-function splitNames(label) {
+function splitNames(label, legacyHarmony = false) {
   // 括弧の中に「＋」があることがある（全（松原＋坂本Oct下））ので、区切る前に括弧を外す
-  return stripParens(String(label || "")).split(NAMESEP)
+  const source = String(label || "");
+  // A parenthesized harmony role qualifies the preceding singer. Keep the
+  // source label intact for display and original Excel verification.
+  const names = legacyHarmony ? source : source.replace(/[（(]\s*ハモ\s*[）)]/g, "");
+  return stripParens(names).split(NAMESEP)
     .map((t) => t.trim())
     .filter((t) => t && t.length < 6 && !/[（()）※★☆]/.test(t)); // 長いもの・括弧や記号は名前ではない
 }
@@ -3607,6 +3613,7 @@ function trimExcelRange(sheet) {
 }
 
 async function parseXLSX(file, buf, local) {
+  const namesOf = local?.namesOf || splitNames;
   const raw0 = buf || new Uint8Array(await file.arrayBuffer());
   // cellStyles を付けると、セルの塗りつぶしの色が読める。
   // 歌割表ではワンハーフでカットした箇所をグレーで塗ってあるので、それを歌詞から外す。
@@ -3693,13 +3700,13 @@ async function parseXLSX(file, buf, local) {
   // ただし「橋田｜根本」のように、名前だけの列が2つ並んで同じ行に1人ずつ入っている表は
   // メンバーと研修生の組み合わせの一覧（凡例）なので、ハモとしては読まない。
   const rowsOf = (c) => grid.map((r, i) => (cleanText(r[c]) ? i : -1)).filter((i) => i >= 0);
-  const singleNames = (c) => colVals[c].every((v) => splitNames(v).length === 1);
+  const singleNames = (c) => colVals[c].every((v) => namesOf(v).length === 1);
   const isLegendPair = (c1, c2) => {
     if (kind[c1] !== "N" || kind[c2] !== "N") return false;
     const r1 = rowsOf(c1), r2 = rowsOf(c2);
     if (r1.length < 4 || r1.length !== r2.length || r1.some((v, i) => v !== r2[i])) return false;
     if (!singleNames(c1) || !singleNames(c2)) return false;
-    const n1 = colVals[c1].map((v) => splitNames(v)[0]), n2 = colVals[c2].map((v) => splitNames(v)[0]);
+    const n1 = colVals[c1].map((v) => namesOf(v)[0]), n2 = colVals[c2].map((v) => namesOf(v)[0]);
     if (new Set(n1).size !== n1.length || new Set(n2).size !== n2.length) return false;
     return !n1.some((n) => n2.includes(n));
   };
@@ -3795,7 +3802,7 @@ async function parseXLSX(file, buf, local) {
   const micName = local?.inspectOriginal ? wb.SheetNames.find((n) => n !== pickedName && /マイク|ﾏｲｸ/i.test(n)) || "" : "";
   // どの行にも当てはまらなかった吹き出しは、最後にまとめて入れる
   Object.keys(bubbleAt).forEach((k) => bubbleAt[k].forEach((t2) => rows.push(["煽り", softText(t2), "", "", "", "", "煽り", ""])));
-  const parsed0 = finalize(cleanName(file.name), head.join("　"), rows);
+  const parsed0 = finalize(cleanName(file.name), head.join("　"), rows, namesOf);
   if (!parsed0.lines.some(r => r[1] && r[1].trim())) throw new Error("Excelに読み取れる歌詞がありません。");
   if (cutRows) parsed0.cutRows = cutRows;   // グレー＝カットとして外した行数
   parsed0.sheetName = sheetName;
@@ -3812,7 +3819,7 @@ async function parseXLSX(file, buf, local) {
         const nm = cleanText(v), mv = mr[ci];
         if (!nm || !mv || nm === mv) return;
         if (!looksName(nm)) return;
-        splitNames(nm).forEach((one) => { if (!map[one]) map[one] = mv; });
+        namesOf(nm).forEach((one) => { if (!map[one]) map[one] = mv; });
       });
     });
     parsed0.micMap = map;
@@ -4217,7 +4224,7 @@ function xlLookHTML(so, look, fx) {
 }
 
 /* ---------------- A/B などのブロック定義を拾う ---------------- */
-function finalize(title, credit, rows) {
+function finalize(title, credit, rows, namesOf = splitNames) {
   // 空行は続けて2つ以上にしない（1番と2番の間などが間延びしないように）。
   // 歌っている行の位置はカット行を残すことで合わせ、何行目かはExcelの行番号で出す。
   rows = rows.filter((r, i) => !(r[0] === "" && r[1] === "" && (i === 0 || (rows[i - 1][0] === "" && rows[i - 1][1] === ""))));
@@ -4229,7 +4236,7 @@ function finalize(title, credit, rows) {
   rows.forEach((r) => {
     const lb = (r[0] || "").trim();
     if (lb && lb !== "→") labelUse[lb] = (labelUse[lb] || 0) + 1;
-    splitNames(lb).forEach((t) => labelNames.add(t));
+    namesOf(lb).forEach((t) => labelNames.add(t));
   });
 
   // 煽りは「広本　オイ！オイ！」のように、担当と掛け声が1つの吹き出しに入っている。
@@ -4246,7 +4253,7 @@ function finalize(title, credit, rows) {
       || /^([^\s　「『”"]+)[\s　]+(.+)$/.exec(t)
       || /^([^\s　「『”"]{1,14})([「『”"].+)$/.exec(t);
     if (!m) return;
-    const who = splitNames(m[1]);
+    const who = namesOf(m[1]);
     // 全部が既に出てくる名前の時だけ切り離す（掛け声を名前と読み違えないように）
     if (!who.length || !who.every((n) => labelNames.has(n))) return;
     r[0] = m[1];          // 表示上の担当
@@ -4259,7 +4266,7 @@ function finalize(title, credit, rows) {
   const groupCells = {};
   const groupRows = [];
   rows = rows.filter((r) => {
-    const toks = splitNames(r[1]);
+    const toks = namesOf(r[1]);
     if (r[6] === "煽り" || r[8] === "cut") return true;
     if (!r[0] || r[0] === "→" || r[0].length > 2 || toks.length < 2) return true;
     if (!toks.every((t) => t.length <= 5 && !/[。、！？「」ぁ-ん]{3,}/.test(t))) return true;
@@ -4281,7 +4288,7 @@ function finalize(title, credit, rows) {
   Object.values(groups).forEach((g) => g.forEach((n) => order.includes(n) || order.push(n)));
   rows.forEach((r) => {
     if (/^(?:全|zenn\b)/i.test(r[0]) || r[0] === "→") return;
-    splitNames(r[0]).forEach((t) => {
+    namesOf(r[0]).forEach((t) => {
       if (!groups[t] && !order.includes(t)) order.push(t);
     });
   });
@@ -5631,24 +5638,36 @@ async function readOriginalExcel(blob, prepared = {}) {
   while (cache.size > 12 || [...cache.values()].reduce((n,value) => n + value.bytes.byteLength,0) > 32*1024*1024) cache.delete(cache.keys().next().value);
   return prepared;
 }
-async function originalExcelSheet(prepared, sheetName, current = S) {
+async function originalExcelSheet(prepared, sheetName, current = S, savedSong) {
   if (!prepared.workbook.SheetNames.includes(sheetName)) return null;
-  if (!prepared.songs.has(sheetName)) {
-    const parsed = await parseXLSX({name:"original.xlsx"},prepared.bytes,{state:current,workbook:prepared.workbook,sheetName,inspectOriginal:true});
-    const candidate = buildSong(parsed,{addMember:name => ({id:name}),uid:() => "original-excel-inspection"});
-    prepared.songs.set(sheetName,candidate);
-    prepared.layouts.set(sheetName,originalExcelLayout(candidate,id => id));
+  // Before role-aware imports a literal name such as "乙（ハモ）" was
+  // registered as "乙ハモ". Only reproduce that interpretation for an
+  // existing song which actually references that old identity on that label.
+  const legacy = savedSong?.lines?.some(line => {
+    const label = line.raw || line.labelRaw || line.label || "";
+    if (!/[（(]\s*ハモ\s*[）)]/.test(label)) return false;
+    const names = splitNames(label);
+    return splitNames(label,true).some(name => !names.includes(name) &&
+      (current.members || []).some(person => person.name === name && (line.parts || []).includes(person.id)));
+  });
+  const cacheKey = legacy ? "\0legacy-harmony\0" + sheetName : sheetName;
+  if (!prepared.songs.has(cacheKey)) {
+    const options = legacy ? {namesOf:label => splitNames(label,true)} : {};
+    const parsed = await parseXLSX({name:"original.xlsx"},prepared.bytes,{...options,state:current,workbook:prepared.workbook,sheetName,inspectOriginal:true});
+    const candidate = buildSong(parsed,{...options,addMember:name => ({id:name}),uid:() => "original-excel-inspection"});
+    prepared.songs.set(cacheKey,candidate);
+    prepared.layouts.set(candidate,originalExcelLayout(candidate,id => id));
   }
-  return prepared.songs.get(sheetName);
+  return prepared.songs.get(cacheKey);
 }
 async function inspectOriginalExcel(so, blob, prepared, current = S) {
   if (!originalExcelLayout(so,id => (current.members || []).find(m => m.id === id)?.name)) return false;
   const source = await readOriginalExcel(blob,prepared);
   if (!source || !source.workbook.SheetNames.includes(so.sheetName)
     || so.micSheet && !source.workbook.SheetNames.includes(so.micSheet)) return false;
-  const candidate = await originalExcelSheet(source,so.sheetName,current);
+  const candidate = await originalExcelSheet(source,so.sheetName,current,so);
   const expected = originalExcelLayout(so,id => (current.members || []).find(m => m.id === id)?.name,candidate);
-  return source.layouts.get(so.sheetName) === expected;
+  return source.layouts.get(candidate) === expected;
 }
 // Expand only missing A/B definitions proven by the original workbook.
 // The full row/cell/lyric comparison below still has to succeed.
@@ -5682,7 +5701,7 @@ async function originalExcelAttachment(so, blob, prepared = {}, current = S) {
   for (const sheetName of source.workbook.SheetNames) {
     if (so.sheetName && so.sheetName !== sheetName) continue;
     let candidate;
-    try { candidate = await originalExcelSheet(source,sheetName,current); } catch (_) { continue; }
+    try { candidate = await originalExcelSheet(source,sheetName,current,so); } catch (_) { continue; }
     if(candidate.lines.length!==so.lines.length){
       const empty=line=>line.gap&&!line.t&&!(line.parts||[]).length&&!line.extraCell;
       const currentContent=so.lines.filter(line=>!empty(line)),sourceContent=candidate.lines.filter(line=>!empty(line));
@@ -5783,9 +5802,10 @@ async function storedOriginalExcelEntries() {
   });
 }
 async function getOriginalExcel(so, searchStored = false, isActive = () => true) {
-  const keys = [...new Set([so.xlsSourceId && "xls:" + so.xlsSourceId,"xls:" + so.id,
+  const sourceId = so.xlsSourceId || (so.preparedOriginalSha256 && "sha256-" + so.preparedOriginalSha256);
+  const keys = [...new Set([sourceId && "xls:" + sourceId,"xls:" + so.id,
     ...excelSourceCandidates(so).map(id => "xls:" + id)].filter(Boolean))];
-  const checked = new Set(), expectedDigest = /^sha256-([a-f0-9]{64})$/.exec(so.xlsSourceId || "")?.[1];
+  const checked = new Set(), expectedDigest = /^sha256-([a-f0-9]{64})$/.exec(sourceId || "")?.[1];
   const matches = async (key,blob) => {
     checked.add(key);
     if (!isActive() || !originalExcelSourceGroupAllowed(so,key) || !blob || !await inspectOriginalExcel(so,blob).catch(() => false) || !isActive()) return false;
@@ -5805,7 +5825,7 @@ async function getOriginalExcel(so, searchStored = false, isActive = () => true)
     const blob = await getClip(key);
     if (!await collect(key,blob) || !isActive()) return null;
     // New immutable bindings pin the exact workbook bytes, including its formatting.
-    if (found && key === "xls:" + so.xlsSourceId && /^sha256-[a-f0-9]{64}$/.test(so.xlsSourceId)) return found;
+    if (found && key === "xls:" + sourceId && expectedDigest) return found;
   }
   if (found || !searchStored) return found;
   for (const item of await storedOriginalExcelEntries()) {
@@ -5867,7 +5887,8 @@ async function originalExcelExportSource(so, context = {}) {
     return {blob,song:outputSong,original,id:"sha256-"+(packet.exportFile || packet).sha256};
   };
   if (remote?.status === "ready") {
-    const all = remote.operations || [];
+    const all = (remote.operations || []).filter(op => !so.preparedOriginalSha256 || op.packet.sha256 === so.preparedOriginalSha256 ||
+      "sha256-"+(op.packet.exportFile || op.packet).sha256 === so.xlsSourceId);
     const pinned = all.filter(op => "sha256-"+(op.packet.exportFile || op.packet).sha256 === so.xlsSourceId);
     const exact = all.filter(op => normalize(op.packet.name) === normalize(so.title));
     const named = exact.length ? exact : all.filter(op => stem(op.packet.name) === stem(so.title));
@@ -5895,7 +5916,7 @@ async function originalExcelExportSource(so, context = {}) {
   for (const item of await storedOriginalExcelEntries()) {
     assertActive(); if (!originalExcelSourceGroupAllowed(so,item.key)) continue;
     const expected = /^(?:xls:sha256-|preserved:excel:v1:)([a-f0-9]{64})$/.exec(item.key)?.[1];
-    const pinned = /^sha256-([a-f0-9]{64})$/.exec(so.xlsSourceId || "")?.[1];
+    const pinned = /^sha256-([a-f0-9]{64})$/.exec(so.xlsSourceId || "")?.[1] || so.preparedOriginalSha256;
     if (expected || pinned) {
       const actual = await startupExcelDigest(item.blob);
       if (expected && actual !== expected || pinned && actual !== pinned) continue;
@@ -6113,6 +6134,7 @@ async function prepareOriginalExcelAttachment(current, packet, {isActive = () =>
   const updates = new Map();
   for (let i=0; i<targets.length; i++) {
     const so = targets[i]; active();
+    if (so.preparedOriginalSha256 && so.preparedOriginalSha256 !== packet.sha256) continue;
     if (so.hidden || !Array.isArray(so.lines) || !(so.xls || so.xlsSourceId || so.sheetName || so.lines.some(l => l.cell || l.lcell))) continue;
     let repaired;
     try {
@@ -14290,6 +14312,8 @@ function publicationData(gid, previous, isolatedLibraries = false) {
       });
       const displayCuts = x.lines.flatMap((l, lineIdx) => typeof l.sourceCut === "boolean" ? [{lineIdx, hidden:!!l.cut, sourceCut:l.sourceCut}] : []);
       const excel = {
+        // Preserve an explicitly selected arrangement when this show is later shared.
+        ...(x.useWorkbookArrangement === true || /^[a-f0-9]{64}$/.test(x.preparedOriginalSha256 || '') ? {useWorkbookArrangement:true} : {}),
         ...(x.sheetName ? {sheetName:x.sheetName} : {}),
         ...(x.micSheet ? {micSheet:x.micSheet} : {}),
         ...(x.micMap && Object.keys(x.micMap).length ? {micMap:x.micMap} : {}),
