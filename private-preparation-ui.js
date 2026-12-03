@@ -469,9 +469,16 @@
   document.querySelectorAll?.('[data-preparation-result-status]').forEach(el=>el.textContent=resultText());
  }
  function resultText(){return resultDelivery.status==='confirmed'?'dotへの適用結果を保存・再読取で確認しました。':resultDelivery.status==='pending'?'dotへの結果送信は未確認です。次の受信確認時に再試行します（'+resultDelivery.code+'）。':'適用結果は受信後に非公開の保存先で確認します。';}
+ // A newly arrived show can finish normal LIVE startup until the owner starts working.
+ let selectingAtLaunch = true;
+ const keepCurrentShow = () => { selectingAtLaunch = false; };
+ for (const event of ['pointerdown','click','keydown','input','wheel','touchstart','drop']) {
+  document.addEventListener(event,keepCurrentShow,{capture:true,once:true,passive:true});
+ }
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)keepCurrentShow();});
  async function receive(force=false){
   if(connectionPending)return {status:'busy'};
-  if(force)manualPending=true;
+  if(force){manualPending=true;keepCurrentShow();}
   if(running)return {status:'busy'};
   const reason=waitingReason();
   if(reason){
@@ -484,6 +491,14 @@
   if(!manualPending&&!resumePending&&Date.now()-lastAttempt<60000)return {status:'throttled'};
   clearTimeout(interactionRetry);interactionRetry=null;
   manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null;
+  const addedLiveShows=[];
+  const openAddedShow=()=>{
+   if(!selectingAtLaunch||!addedLiveShows.length)return false;
+   keepCurrentShow();
+   const previous=S.showId;
+   if(typeof openLatestOwnerLaunchShow==='function')openLatestOwnerLaunchShow(addedLiveShows);
+   return S.showId!==previous;
+  };
   try{
    await loadCredential();token=sourceToken();
    if(!token&&!root.ProgressPreparationSource){setStatus({kind:'missing-token'});return {status:'missing-token'};}
@@ -535,8 +550,14 @@
      if(!firstConflict)firstConflict={code:outcomes[operation.id].code,operationTitle:operation.packet?.songs?.[0]?.title||operation.packet?.song?.title||operation.id};
      conflicts++;continue;
     }
-    if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations,preparedLiveSongs)){count++;if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;}
+    if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations,preparedLiveSongs)){
+     count++;
+     if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;
+     if(operation.type==='live-addition')addedLiveShows.push(operation.packet.show.id);
+    }
    }
+   // The playable set is saved. Open it before background workbook attachments or reporting.
+   if(openAddedShow())await saveNow();
    const currentTitles=new Set((S.songs||[]).filter(so=>so.showId===S.showId).map(so=>String(so.title).normalize('NFKC').replace(/\s/g,'')));
    const priority=op=>op.packet.displayCuts?0:currentTitles.has(op.packet.name.normalize('NFKC').replace(/\.(xlsx|xls|xlsb)$/i,'').replace(/\s/g,''))?1:2;
    const originalOperations=pending.filter(op=>op.type==='original-excel').sort((a,b)=>priority(a)-priority(b)),batch={};
@@ -552,6 +573,8 @@
    return {status:status.kind,code};
   }finally{
    running=false;
+   openAddedShow();
+   if(['current','applied','conflict'].includes(status.kind))keepCurrentShow();
    if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);
   }
  }

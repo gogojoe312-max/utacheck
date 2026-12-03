@@ -22,7 +22,7 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
     Object.assign(U,{view:'setup',showFilter:groupId,songIdx:0,sheet:null,menu:null,picker:false,overview:false});
     recordingInboxProfileRequired=true; recordingInboxOwner={canWrite:true};
     recordingInboxIntegration=setupRecordingInboxIntegration(); startupRecoveryNetworkHold=true;
-    renderPointers.clear(); scrollingUntil=0; render(true); save(); await saveNow();
+    renderPointers.clear(); scrollingUntil=0; rememberViewSelection(); render(true); save(); await saveNow();
     const files=[];
     for (const [index,spelling] of ['斉藤','斎藤'].entries()) {
       const rows = [['','作詞：合成'],[spelling,'表記違いの歌詞'+index],['北原','未登録の担当の歌詞'+index],
@@ -47,26 +47,38 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
     songs:S.songs.filter(s=>s.showId!==showId),rsongs:S.rsongs,notes:S.notes,recs:S.recs,plan:S.plan,
     scope:S.groupId,publication:publicationData('qa-name-group').shows.map(s=>s.id),
   }),{previousIds,showId});
-  const before=await preserved();
-  // Restore the previous release's held result. A held operation has no applied receipt.
-  await page.evaluate(async operations=>{
-    const sourceSha='c'.repeat(40), manifest={app:'utacheck-private-preparation',version:1,owner:'gogojoe312-max',
-      revision:'qa-name-retry',createdAt:'2031-03-05T00:00:00Z',operations};
+  const sourceSha='c'.repeat(40), manifest={app:'utacheck-private-preparation',version:1,owner:'gogojoe312-max',
+    revision:'qa-name-retry',createdAt:'2031-03-05T00:00:00Z',operations};
+  // Restore the previous release's held result before the ordinary next launch.
+  await page.evaluate(async ({manifest,sourceSha})=>{
     const key='private-preparation:results:v1',clientId='device-'+'c'.repeat(32);
     const report=PreparationResults.build({state:S,manifest,sourceSha,clientId,sequence:1,appVersion:'16.41.58.91',
       outcomes:{'qa-name-op':{status:'held',code:'UNKNOWN_MEMBER'}}});
     const comparable={...report}; delete comparable.observedAt; delete comparable.sequence;
     await idbPut(key,{clientId,sequence:1,digest:await PrivatePreparation.digest(comparable),report});
-    const reportResult=async ({report})=>({status:'confirmed',sequence:report.sequence});
-    const source={read:async()=>({status:'ready',sourceSha,manifest}),report:reportResult};
-    window.PrivatePreparationSource=window.ProgressPreparationSource=window.PreparationRelaySource=source;
-    window.PreparationResults={...window.PreparationResults,relayReport:reportResult};
-  },operations);
+  },{manifest,sourceSha});
+  await page.addInitScript(({manifest,sourceSha})=>{
+    document.addEventListener('DOMContentLoaded',()=>{
+      let release;
+      const available=new Promise(resolve=>{release=resolve;});
+      window.__qaReleaseShow=release;
+      const report=async ({report})=>({status:'confirmed',sequence:report.sequence});
+      const source={read:async()=>({status:'ready',sourceSha,manifest:await available || manifest}),report};
+      window.PrivatePreparationSource=window.ProgressPreparationSource=window.PreparationRelaySource=source;
+      window.PreparationResults={...window.PreparationResults,relayReport:report};
+      recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};
+      recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;
+    },{once:true});
+  },{manifest,sourceSha});
+  await page.reload();
+  await page.waitForFunction(()=>normalStartupInitialized && U.view==='live' && S.showId==='qa-name-anchor');
+  assert.equal(new URL(page.url()).searchParams.has('openShow'),false);
   assert.equal(await page.evaluate(()=>!!S.privatePreparations?.['qa-name-op']),false);
-  const statusPanel=page.locator('details').filter({has:page.locator('summary',{hasText:'公演の受信状況'})}).last();
-  await statusPanel.locator(':scope > summary').click();
-  await statusPanel.locator('[data-act="private-preparation-check"]').click();
-  await page.waitForFunction(()=>!!S.privatePreparations?.['qa-name-op'] && !PrivatePreparationUI.isReceiving());
+  const before=await preserved();
+  // Release only the simulated remote data. The startup timer does the import and navigation.
+  await page.evaluate(()=>window.__qaReleaseShow());
+  await page.waitForFunction(showId=>!!S.privatePreparations?.['qa-name-op'] && !PrivatePreparationUI.isReceiving()
+    && U.view==='live' && S.showId===showId && song()?.id==='qa-remap-song-0',showId);
   const snapshot=()=>page.evaluate(async ({previousIds,showId})=>{
     const songs=S.songs.filter(so=>so.showId===showId);
     const files=[];
@@ -86,8 +98,6 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
   const rows=[['qa-saito'],[idOf('北原')],[idOf('合丁')],[idOf('客演')]];
   assert.deepEqual(first.songs,books.map((_,i)=>({id:'qa-remap-song-'+i,rows})));
   assert.equal(await preserved(),before);
-  const pin=page.locator('[data-act="owner-show-open"][data-id="'+showId+'"]');
-  await pin.click();
   for(let i=0;i<books.length;i++){
     if(i)await page.locator('[data-act="next"]').click();
     await page.waitForFunction(i=>song()?.id==='qa-remap-song-'+i,i);
@@ -96,9 +106,33 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
   }
   await screenshot(page,width,'owner-received-unknown-performers');
   await page.reload();
-  await page.waitForFunction(()=>normalStartupInitialized);
+  await page.waitForFunction(showId=>normalStartupInitialized && U.view==='live' && S.showId===showId,showId);
+  await page.evaluate(()=>window.__qaReleaseShow());
   assert.deepEqual(await snapshot(),first,'Reload must preserve all originals and the same scoped performer IDs');
   assert(!await page.evaluate(showId=>publicationData('qa-name-group').shows.some(sw=>sw.id===showId),showId));
-  return {heldLiveShowReceivedWithMemberConversion:true};
+  for (const recMode of [false,true]) {
+    // Start once in another artist's LIVE group and once in the intended artist's REC.
+    const expected=await page.evaluate(async recMode=>{
+      setShowFilter(recMode?'qa-name-group':'qa-stage-group');
+      if(recMode){
+        S.recMode=true;S.rsongId=S.rsongs[0].id;U.recArtistFilter='';U.songIdx=0;
+        rememberRecordingSelection();
+      }
+      save();await saveNow();
+      return {group:S.groupId,show:S.showId,song:song().id};
+    },recMode);
+    await page.reload();
+    await page.waitForFunction(({recMode,expected})=>normalStartupInitialized && S.recMode===recMode
+      && S.groupId===expected.group && S.showId===expected.show && song()?.id===expected.song,{recMode,expected});
+    const id=recMode?'qa-name-rec':'qa-name-other';
+    const next=op(id,'live-addition',{...add.packet,show:{id,name:id,date:'2032-03-05',ts:Date.UTC(2032,2,5)},
+      songs:[{id:id+'-song',parsed:{title:'追加の曲',lines:[['斉藤','追加の歌詞']]}}]});
+    await page.evaluate(packet=>window.__qaReleaseShow(packet),{...manifest,revision:id,operations:[next]});
+    await page.waitForFunction(id=>!!S.privatePreparations?.[id] && !PrivatePreparationUI.isReceiving(),id);
+    assert.deepEqual(await page.evaluate(()=>({group:S.groupId,show:S.showId,song:song().id})),expected);
+    assert.equal(await page.evaluate(()=>S.recMode),recMode);
+  }
+  return {heldLiveShowReceivedWithMemberConversion:true,normalLaunchOpensNewShowAutomatically:true,
+    normalLaunchPreservesOtherGroupAndRecordingSelection:true};
 }
 module.exports={checkLiveNameConversion};

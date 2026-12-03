@@ -24,7 +24,7 @@ async function checkLiveShowPreparation(page, width, {screenshot}) {
       S.songs.push(song);
     }
     Object.assign(S, {viewer:false, recMode:false, showId:'qa-stage-anchor', groupId:'qa-stage-group'});
-    Object.assign(U, {view:'live', songIdx:1, showFilter:'', menu:null, sheet:null, picker:false, overview:false});
+    Object.assign(U, {view:'live', songIdx:0, showFilter:'', menu:null, sheet:null, picker:false, overview:false});
     recordingInboxProfileRequired = true;
     recordingInboxOwner = {canWrite:true};
     recordingInboxIntegration = setupRecordingInboxIntegration();
@@ -61,6 +61,9 @@ async function checkLiveShowPreparation(page, width, {screenshot}) {
     }
     return {originals, expected};
   }, {groupName, memberNames});
+  // Simulate the owner deliberately moving on to the next song before delivery.
+  await page.locator('[data-act="next"]').click();
+  await page.waitForFunction(() => song()?.id === 'qa-stage-anchor-1');
   const {originals, expected} = fixtures;
   const songs = expected.map(({id,title,originalSha256}) => ({id,title,originalSha256}));
   const show = {id:'qa-stage-new', name:'合成の追加公演', date:'2031-03-01', ts:Date.UTC(2031,2,1)};
@@ -168,9 +171,7 @@ async function checkLiveShowPreparation(page, width, {screenshot}) {
     renderPointers.clear(); scrollingUntil = 0; render(true);
   });
   const choice = page.locator('[data-act="useshow"][data-id="qa-stage-new"]');
-  if (!await choice.isVisible()) {
-    await page.locator('details.performance-folder').filter({has:choice}).locator(':scope > summary').click();
-  }
+  await choice.waitFor({state:'visible'});
   await choice.click();
   for (let i = 0; i < songs.length; i++) {
     if (i) await page.locator('[data-act="next"]').click();

@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.92";
+const APP_VER = "16.41.58.93";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1576,7 +1576,10 @@ function groupedPerformanceHTML(list, row, options = {}) {
   const scope = U.showFilter || "", remembered = U.performanceFolderOpen;
   const editable = !!options.editable && scope !== "__archive__";
   const orderScope = editable || typeof VIEW === "function" && !VIEW() ? scope : null;
-  return performanceFolderGroups(list, editable, orderScope).map(([name, shows]) => {
+  const groups = performanceFolderGroups(list, editable, orderScope);
+  const unfiled = editable ? groups.find(([name]) => !name) : null;
+  const directRows = unfiled ? '<div data-drop="f:">' + unfiled[1].map(row).join("") + '</div>' : "";
+  return directRows + groups.filter(([name]) => !editable || name).map(([name, shows]) => {
     const key = JSON.stringify([scope, name]);
     const open = remembered?.folders && remembered.showId === S.showId && Object.prototype.hasOwnProperty.call(remembered.folders, key)
       ? remembered.folders[key] : shows.some(show => show.id === S.showId);
@@ -1830,12 +1833,13 @@ function openOwnerLiveShow(id) {
   syncShowGroup(); rememberViewSelection(); save();
   return true;
 }
-function receivedOwnerShowHTML(shows) {
-  if (VIEW() || preview || S.recMode || U.showFilter === "__archive__") return "";
-  const pinned = new Set(S.songs.filter(so => !so.hidden && so.preparedOriginalSha256).map(so => so.showId));
-  const sw = shows.find(sw => sw.nopub && !sw.hidden && !recoveryMaterialShow(sw) && pinned.has(sw.id));
-  const receive = typeof PrivatePreparationUI === "undefined" ? "" : '<details><summary>公演の受信状況</summary>'+PrivatePreparationUI.settingsHTML()+'<button class="chip sm" data-act="private-preparation-check">受信を確認</button></details>';
-  return (sw ? '<button class="ghost" data-act="owner-show-open" data-id="'+h(sw.id)+'">受信した公演　'+h(sw.name)+' を開く</button>' : "") + receive;
+function openLatestOwnerLaunchShow(addedIds) {
+  if (!normalStartupInitialized || S.recMode || VIEW() || preview || previewLoading || document.hidden ||
+      U.view !== "live" || U.overview || U.picker || U.showFilter === "__archive__" || U.showFilter === "__unassigned__" ||
+      ownerLinkedShowId() || /^#[ge]=/.test(location.hash) || startupRecoverySourceKind || typingNow()) return;
+  const selected = S.shows.find(sw => sw.id === S.showId);
+  const latest = latestPerformance(U.showFilter || showDeliveryGroupId(selected) || S.groupId);
+  if (latest && latest.id !== S.showId && addedIds.includes(latest.id) && openOwnerLiveShow(latest.id)) render();
 }
 function linkedOwnerShowWaitingHTML() {
   const status = typeof PrivatePreparationUI === "undefined" ? "" : PrivatePreparationUI.settingsHTML();
@@ -4453,6 +4457,7 @@ const footerHTML = () => `
         <div class="card"><button class="chip sm" data-act="app-update-check">更新を確認</button>
           ${U.appUpdateText ? `<p class="note" role="status">${h(U.appUpdateText)}</p>` : ''}
           ${U.appUpdateVersion && U.appUpdateVersion !== APP_VER ? '<button class="primary" data-act="app-update-reload">保存して開き直す</button>' : ''}
+          ${!S.recMode && typeof PrivatePreparationUI !== "undefined" ? PrivatePreparationUI.settingsHTML() : ""}
         </div></details>`}
     </div>`;
 
@@ -11381,7 +11386,6 @@ function viewSetup() {
     <p class="note">フォルダを開いて公演を選択 · ⣿をドラッグして並べ替え · フォルダ内は新しい日付順</p>
     <div class="organize-create"><button class="primary" data-act="newshow">＋ 公演を追加</button><button class="chip" data-act="newfolder">＋ フォルダ</button></div>
     ${U.showFilter !== "__archive__" ? `<div class="performance-folder-order"><span class="note">フォルダ：${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? "手動順" : "新しい日付順"}</span>${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? '<button class="chip sm" data-act="folder-sort">新しい日付順に戻す</button>' : ""}</div>` : ""}
-    ${receivedOwnerShowHTML(allShows)}
     ${shows}
     ${U.showFilter === "__archive__" ? '<button class="ghost" data-act="showfilter" data-id="">通常の公演に戻る</button>' : ''}
 
@@ -11393,7 +11397,7 @@ function viewSetup() {
     ${!activeShow ? `<p class="note">このグループの公演を選択するか、新しい公演を追加してください。</p>` : `<div class="card">
       <button class="primary" data-act="pickfile" style="margin-bottom:8px">歌割り・歌詞ファイルを読み込む（Word/PDF/Excel）</button>
       <button class="ghost" data-act="excel-reattach-all">元Excelをまとめてリンク</button>
-      <div style="font-size:11px;color:var(--dim);margin-top:6px">取り込み先：${h(activeShow.name)} ・ ${h(group().name || "")}</div>${typeof PrivatePreparationUI !== "undefined" ? PrivatePreparationUI.settingsHTML() : ""}
+      <div style="font-size:11px;color:var(--dim);margin-top:6px">取り込み先：${h(activeShow.name)} ・ ${h(group().name || "")}</div>
     </div>`}
 
 
@@ -12971,7 +12975,6 @@ document.addEventListener("click", async (e) => {
     case "show-actions": U.menu = {kind:"organize",mode:"actions",id}; renderSheet(); break;
     case "editshow": U.menu = {kind:"organize",mode:"show",id}; renderSheet(); break;
     case "org-close": document.activeElement?.blur(); U.menu = null; renderSheet(); break;
-    case "owner-show-open": if (openOwnerLiveShow(id)) render(); break;
     case "owner-show-cancel": clearOwnerShowLink(); render(); break;
     case "owner-show-retry": if (ownerLinkedShowId() && typeof PrivatePreparationUI !== "undefined") void PrivatePreparationUI.receive(true); break;
     case "useshow": selectShow(id); U.view = "live"; render(); break;

@@ -38,16 +38,15 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
     rsongs:S.rsongs, plan:S.plan, recs:S.recs, pubNotes:S.pubNotes, bkGistId:S.bkGistId,
   }));
   const before = await preserved();
-  const folders = page.locator('details.performance-folder');
-  const folderNames = await folders.evaluateAll(items => items.map(item => item.dataset.performanceFolder));
-  assert.equal(folderNames.at(-1), '');
-  assert(folderNames.indexOf('先頭の既存フォルダ') >= 0);
-  assert(!await page.locator('details[data-performance-folder=""] [data-act="useshow"][data-id="qa-stage-new"]').isVisible(),
-    'The restored manual folder view must initially hide the new private show');
-  const recent = page.locator('[data-act="owner-show-open"][data-id="qa-stage-new"]');
-  await recent.waitFor({state:'visible'});
-  await screenshot(page, width, 'owner-received-show-in-manual-folder-list');
-  await recent.click();
+  const named = page.locator('details[data-performance-folder="先頭の既存フォルダ"]');
+  await named.waitFor({state:'visible'});
+  const choice = page.locator('[data-act="useshow"][data-id="qa-stage-new"]');
+  assert.equal(await choice.count(), 1);
+  await choice.waitFor({state:'visible'});
+  assert.equal(await page.locator('[data-act="owner-show-open"]').count(), 0);
+  assert.equal(await page.getByText('公演の受信状況', {exact:true}).count(), 0);
+  await screenshot(page, width, 'normal-private-show-in-manual-folder-list');
+  await choice.click();
   await waitForSong('qa-stage-new', 'qa-stage-song-0');
   await selectAnchor();
   await page.goto(link('qa-stage-new'));
@@ -105,7 +104,7 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
   assert.equal(await preserved(), before);
   assert.deepEqual(await received(), {count:1,receipt:operation.sha256,visibleToMembers:false});
   await screenshot(page,width,'owner-linked-show-after-receipt-and-reload');
-  return {ownerFolderListRevealsReceivedShow:true, ownerDirectShowOpensExisting:true,
+  return {ownerNormalShowVisibleInManualFolderList:true, ownerDirectShowOpensExisting:true,
     ownerDirectShowWaitsForConfirmedReception:true, ownerDirectShowReloadPreservesFolderOrder:true};
 }
 module.exports = {checkOwnerShowLink};
