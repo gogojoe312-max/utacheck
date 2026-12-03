@@ -58,9 +58,14 @@ Supported types:
 - `live-addition`: new private group/show/member/song identities, append-only.
   Show dates and source lyrics must already be confirmed. No inferred song cuts,
   setlist order, singer assignments or dates belong in the queue.
-  A version-2 `utacheck-live-addition` instead appends one non-publishing show
-  to an existing LIVE group. The target contains the exact `groupName` and
-  `memberNames` identifying the intended roster. The show specifies
+  A version-2 `utacheck-live-addition` appends a show to an existing LIVE
+  group. The target supplies the exact `groupName` and `memberNames`.
+  Set `target.publish` to `true` for a normal member-facing setlist or
+  `false` for an owner-only setlist. A private group keeps the show private.
+  Existing packets that omit the field keep their original scope unless the
+  owner has authorized publication of that exact operation and content hash.
+  A correction to an already imported show retains its notes, workbook references
+  and explicit delivery choices. The show specifies
   `id`, `name`, `date` and `ts`. Each ordered song entry may refer to a workbook
   in the same verified manifest by `id`, `title` and `originalSha256`. On the
   owner device the receiver checks the original bytes and parses the first tab
@@ -183,8 +188,8 @@ Each REC song with exact linked slot IDs offers its own progression table.
 Its date filter is transient and independent of the global table; an active
 recording can preview it without changing the selected song, focus or takes.
 
-Prepared content remains personal. New groups/shows are non-publishing. After
-private preparation, the existing full-cloud-backup path permits only the
+The preparation source and workbook originals remain private. Member-facing LIVE
+sets use their group’s existing publication channel. After private preparation, the existing full-cloud-backup path permits only the
 existing nonpublic Gist and verified encryption under the existing backup key;
 unconnected, plaintext, public or changed destinations are refused. An older
 whole-state backup missing preparation receipts cannot silently replace them.

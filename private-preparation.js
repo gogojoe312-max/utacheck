@@ -1,6 +1,6 @@
 /* Owner-only prepared changes. Data stays in the authenticated private source.
  * Every operation has an immutable content hash and a local receipt. Never
- * replace the editor, alter sharing, or infer a schedule/lyric assignment. */
+ * replace the editor or infer a schedule/lyric assignment. */
 (function(root){
  'use strict';
  const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
@@ -60,25 +60,23 @@
   }
   return manifest;
  }
- // Version 2 appends a private show to one proven, existing LIVE group.
- // A v1 receiver rejects the version and target before making any changes.
- function mergeExistingLiveShow(current,packet,adapters){
-  safePacket(packet);
-  only(packet,['app','version','target','show','songs']);
-  only(packet.target,['groupName','memberNames']);only(packet.show,['id','name','date','ts']);
-  const named=value=>typeof value==='string'&&value.length>0&&value.length<=400&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
-  const {groupName,memberNames}=packet.target,show=packet.show;
-  if(packet.app!=='utacheck-live-addition'||packet.version!==2||!named(groupName)||!Array.isArray(memberNames)
-   ||!memberNames.length||memberNames.length>200||!memberNames.every(named)||new Set(memberNames).size!==memberNames.length
-   ||!id(show.id)||!named(show.name)||typeof show.date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(show.date)
-   ||!Number.isFinite(Date.parse(show.date+'T00:00:00Z'))||new Date(show.date+'T00:00:00Z').toISOString().slice(0,10)!==show.date
-   ||!Number.isSafeInteger(show.ts)||show.ts<0||!Array.isArray(packet.songs)||!packet.songs.length||packet.songs.length>300)fail('INVALID_OPERATION');
-  if(typeof adapters.buildSong!=='function')fail('LIVE_BUILD_UNSUPPORTED');
-
-  const groups=current.groups||[],shows=current.shows||[],songs=current.songs||[],members=current.members||[];
+ // Group-targeted sets use the same destination as shows created in the editor.
+ function publicationRequested(operation){
+  const target=operation.packet.target;
+  // The owner explicitly released this existing immutable set. Other older
+  // packets omitted publication intent and keep their original private scope.
+  const released=operation.id==='live-ocha-shigacolle-20261205-v1'
+   &&operation.sha256==='4d93a297b05e47fa60c7c2671572614d8aeaafd39f47b232821128a4c13d4468';
+  return target.publish===true||!own(target,'publish')&&released;
+ }
+ function publishesLiveShows(group){
+  return !group.nopub&&!group.recordingOnly&&String(group.name||'').normalize('NFKC').replace(/\s/g,'')!=='配信しない';
+ }
+ function existingLiveGroup(current,groupName,adapters){
+  const groups=current.groups||[],shows=current.shows||[],songs=current.songs||[];
   const names=groups.filter(g=>g.id&&(adapters.groupDisplayName?adapters.groupDisplayName(g):g.name)===groupName);
   const showsById=new Map(shows.map(sw=>[sw.id,sw]));
-  if(showsById.size!==shows.length)fail('ADDITION_CONFLICT');
+  if(showsById.size!==shows.length)return null;
   const evidence=new Map(names.map(group=>[group.id,new Set()])),boundLiveGroups=new Set();
   for(const song of songs){
    const sw=showsById.get(song.showId);
@@ -105,8 +103,48 @@
    ...Object.values(current.recordingUpdateHeads||{}).map(head=>head?.groupId)]);
   const withSongs=names.filter(g=>boundLiveGroups.has(g.id));
   const candidates=withPeople.length?withPeople:withSongs.length?withSongs:names.filter(g=>!g.recordingOnly&&!recordingGroups.has(g.id));
-  if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)fail('ADDITION_CONFLICT');
-  const group=candidates[0],scoped=evidence.get(group.id),newMembers=[],resolved=new Map();
+  if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)return null;
+  const group=candidates[0];return {group,scoped:evidence.get(group.id)};
+ }
+ // A validated v2 packet plus its original receipt identifies the old importer flag.
+ // Native show-level opt-outs use numeric 1. Song-level opt-outs stay on the songs.
+ function repairLiveShowDelivery(state,operation,adapters={}){
+  if(operation?.type!=='live-addition'||operation.packet?.app!=='utacheck-live-addition'||operation.packet.version!==2)return state;
+  const receipt=state.privatePreparations?.[operation.id],{show,target,songs}=operation.packet;
+  if(!receipt||receipt.type!==operation.type||receipt.sha256!==operation.sha256||!show?.id||!target||!songs?.length||!publicationRequested(operation))return state;
+  const matches=(state.shows||[]).filter(sw=>sw.id===show.id),sw=matches[0];
+  if(matches.length!==1||sw.nopub!==true||sw.hidden||sw.recoverySource||sw.recoveredSourceShowId||sw.deliveryMode
+   ||own(sw,'deliveryGroupId')&&sw.deliveryGroupId!==sw.groupId)return state;
+  const group=existingLiveGroup(state,target.groupName,adapters)?.group;
+  if(!group||group.id!==sw.groupId||!publishesLiveShows(group))return state;
+  const owned=(state.songs||[]).filter(song=>song.showId===sw.id);
+  if(!owned.length||owned.some(song=>song.groupId!==group.id||song.recoveredFromOriginalExcel
+   ||song.deliveryGroupId&&song.deliveryGroupId!==group.id))return state;
+  const originals=new Map(songs.map(item=>[item.id,item]));
+  const matching=owned.filter(song=>originals.has(song.id));
+  if(!matching.length||matching.some(song=>originals.get(song.id).originalSha256&&song.preparedOriginalSha256!==originals.get(song.id).originalSha256))return state;
+  const nextShow={...sw};delete nextShow.nopub;
+  return {...state,shows:state.shows.map(item=>item===sw?nextShow:item)};
+ }
+ function mergeExistingLiveShow(current,operation,adapters){
+  const packet=operation.packet;
+  safePacket(packet);
+  only(packet,['app','version','target','show','songs']);
+  only(packet.target,['groupName','memberNames'],['publish']);only(packet.show,['id','name','date','ts']);
+  const named=value=>typeof value==='string'&&value.length>0&&value.length<=400&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
+  const {groupName,memberNames}=packet.target,show=packet.show;
+  if(packet.app!=='utacheck-live-addition'||packet.version!==2||!named(groupName)||!Array.isArray(memberNames)
+   ||own(packet.target,'publish')&&typeof packet.target.publish!=='boolean'
+   ||!memberNames.length||memberNames.length>200||!memberNames.every(named)||new Set(memberNames).size!==memberNames.length
+   ||!id(show.id)||!named(show.name)||typeof show.date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(show.date)
+   ||!Number.isFinite(Date.parse(show.date+'T00:00:00Z'))||new Date(show.date+'T00:00:00Z').toISOString().slice(0,10)!==show.date
+   ||!Number.isSafeInteger(show.ts)||show.ts<0||!Array.isArray(packet.songs)||!packet.songs.length||packet.songs.length>300)fail('INVALID_OPERATION');
+  if(typeof adapters.buildSong!=='function')fail('LIVE_BUILD_UNSUPPORTED');
+
+  const existing=existingLiveGroup(current,groupName,adapters);
+  if(!existing)fail('ADDITION_CONFLICT');
+  const {group,scoped}=existing,newMembers=[],resolved=new Map();
+  const shows=current.shows||[],songs=current.songs||[],members=current.members||[];
   const scopedMembers=members.filter(m=>scoped.has(m.id)||m.preparedLiveGroupId===group.id);
   const memberIdCounts=new Map();
   for(const member of members)memberIdCounts.set(member.id,(memberIdCounts.get(member.id)||0)+1);
@@ -220,7 +258,7 @@
     ...(originalMembers.length?{preparedWorkbookMembers:originalMembers}:{})};
   });
   return {state:{...current,members:newMembers.length?members.concat(newMembers):members,
-   shows:[...shows,{...show,groupId:group.id,nopub:true}],songs:[...songs,...added]},shows:1,songs:added.length};
+   shows:[...shows,{...show,groupId:group.id,...(publicationRequested(operation)&&publishesLiveShows(group)?{}:{nopub:true})}],songs:[...songs,...added]},shows:1,songs:added.length};
  }
  function mergeLive(current,packet){
   only(packet,['app','version','group','show','members','songs'],['source']);
@@ -417,7 +455,13 @@
  function apply(current,operation,adapters={},now=Date.now()){
   const ledger=current.privatePreparations||{};if(!object(ledger))fail('INVALID_RECEIPTS');
   const receipt=own(ledger,operation.id)?ledger[operation.id]:null;
-  if(receipt){if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)fail('OPERATION_ID_REUSED');if(operation.type!=='original-excel')return {state:current,status:'already-applied'};}
+  if(receipt){
+   if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)fail('OPERATION_ID_REUSED');
+   if(operation.type!=='original-excel'){
+    const state=repairLiveShowDelivery(current,operation,adapters);
+    return {state,status:state===current?'already-applied':'applied'};
+   }
+  }
   else if(own(ledger,operation.id))fail('OPERATION_ID_REUSED');
   for(const head of Object.values(current.recordingUpdateHeads||{})){
    const protectedSlots=new Set(head.snapshot?.slots?.map(s=>s.id)||[]),protectedSongs=new Set(head.snapshot?.songs?.map(s=>s.id)||[]);
@@ -439,7 +483,7 @@
    result=already?{state:{...current},songs:0,slots:0}:adapters.recording(current,packet,{strictMemberIdentity:true});
    // This preparation is personal; all new recording groups must remain private.
    if(result.state.groups.slice((current.groups||[]).length).some(g=>!g.nopub||g.src||g.gistId||g.key))fail('PRIVATE_CONNECTION_FIELD');
-  }else if(operation.type==='live-addition')result=operation.packet?.version===2?mergeExistingLiveShow(current,operation.packet,adapters):mergeLive(current,operation.packet);
+  }else if(operation.type==='live-addition')result=operation.packet?.version===2?mergeExistingLiveShow(current,operation,adapters):mergeLive(current,operation.packet);
   else if(operation.type==='live-update')result=mergeLiveUpdate(current,operation.packet);
   else if(operation.type==='material-update')result=mergeMaterialUpdate(current,operation.packet);
   else if(operation.type==='recording-update'){
@@ -461,6 +505,6 @@
   const updatedReceipt=receipt?(operation.type==='original-excel'&&result.targetSha256&&result.targetSha256!==receipt.targetSha256?{...receipt,...counts}:receipt):{sha256:operation.sha256,type:operation.type,at:now,...counts};
   return {...result,status:'applied',state:{...result.state,privatePreparations:{...ledger,[operation.id]:updatedReceipt}}};
  }
- const api=Object.freeze({validate,apply,digest,superseded,checkOriginalExcel,mergeLive,mergeLiveUpdate,mergeMaterialUpdate,mergeRecordingSong});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrivatePreparation=api;
+ const api=Object.freeze({validate,apply,digest,superseded,repairLiveShowDelivery,checkOriginalExcel,mergeLive,mergeLiveUpdate,mergeMaterialUpdate,mergeRecordingSong});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrivatePreparation=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
 

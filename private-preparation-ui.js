@@ -387,10 +387,13 @@
     return root.RecordingPreparationUpdate.apply(current,packet,context);
    }};
  }
+ function needsLiveDeliveryRepair(operation){
+  return operation.type==='live-addition' && PrivatePreparation.repairLiveShowDelivery(S,operation,{groupDisplayName:typeof groupDisplayName==='function'?groupDisplayName:undefined})!==S;
+ }
  async function applyOne(operation,token,sourceSha,localSource,operations=[],preparedLiveSongs){
   if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
   const receipt=S.privatePreparations?.[operation.id];
-  if(receipt){if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)throw failure('OPERATION_ID_REUSED');return false;}
+  if(receipt){if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)throw failure('OPERATION_ID_REUSED');if(!needsLiveDeliveryRepair(operation))return false;}
   const gate=recordingInboxIntegration?.gate,releaseGate=gate?.acquire();if(!releaseGate)throw failure('DEFERRED');
   let release,committed=false;applying=true;const app=document.getElementById('app');if(app)app.inert=true;
   try{
@@ -492,6 +495,7 @@
   clearTimeout(interactionRetry);interactionRetry=null;
   manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null;
   const addedLiveShows=[];
+  let changedLiveDelivery=false;
   const openAddedShow=()=>{
    if(!selectingAtLaunch||!addedLiveShows.length)return false;
    keepCurrentShow();
@@ -516,7 +520,7 @@
    for(const op of manifest.operations){
     if(PrivatePreparation.superseded(S,op,manifest.operations))continue;
     const receipt=S.privatePreparations?.[op.id];
-    if(!receipt||receipt.sha256!==op.sha256||receipt.type!==op.type||op.type==='original-excel'&&(receipt.targetSha256!==await originalTargetFingerprint(S,op.packet)||!await originalExcelPresent(op.packet)))unapplied.push(op);
+    if(!receipt||receipt.sha256!==op.sha256||receipt.type!==op.type||needsLiveDeliveryRepair(op)||op.type==='original-excel'&&(receipt.targetSha256!==await originalTargetFingerprint(S,op.packet)||!await originalExcelPresent(op.packet)))unapplied.push(op);
     if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    }
    // A past slot left started must not hide an independent future session.
@@ -550,10 +554,16 @@
      if(!firstConflict)firstConflict={code:outcomes[operation.id].code,operationTitle:operation.packet?.songs?.[0]?.title||operation.packet?.song?.title||operation.id};
      conflicts++;continue;
     }
+    const existingReceipt=S.privatePreparations?.[operation.id];
     if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations,preparedLiveSongs)){
      count++;
      if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;
-     if(operation.type==='live-addition')addedLiveShows.push(operation.packet.show.id);
+     if(operation.type==='live-addition'){
+      const showId=operation.packet.show.id;
+      if(!existingReceipt)addedLiveShows.push(showId);
+      const savedShow=S.shows.find(show=>show.id===showId);
+      if(savedShow && !savedShow.nopub)changedLiveDelivery=true;
+     }
     }
    }
    // The playable set is saved. Open it before background workbook attachments or reporting.
@@ -573,6 +583,7 @@
    return {status:status.kind,code};
   }finally{
    running=false;
+   if(changedLiveDelivery && typeof schedulePush==='function')schedulePush();
    openAddedShow();
    if(['current','applied','conflict'].includes(status.kind))keepCurrentShow();
    if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);

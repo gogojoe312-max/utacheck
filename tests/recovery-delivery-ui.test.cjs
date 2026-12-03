@@ -753,3 +753,52 @@ test('the final unchanged set gets one delayed catch-up after two lost writes',a
  await check();clock+=30001;assert.equal(await check(),false);clock+=600000;
  assert(await check());drop=false;assert.equal(await send(),'sent');assert.equal(JSON.parse(f.remote()).notes[0].memo,'Last edit before closing the set');
 });
+
+test('a held prepared LIVE set resumes with all ten workbook arrangements and notes after sharing it',async()=>{
+ const f=await fixture();await f.check();
+ f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(call=>call.action==='pushOne'));
+ const state=f.c.S,group=state.groups[0],binding=state.recoveryDelivery.targets[0];
+ state.deliveryOwnerDeviceId=state.deviceId;
+ const show={id:'dated-live',groupId:'g',name:'Dated synthetic concert',date:'2031-12-05',ts:1954168500000,nopub:true,absent:['m']};
+ state.shows.push(show);
+ const hashes=[];
+ for(let i=0;i<10;i++){
+  const hash=sha('original workbook '+i),id='dated-song-'+i;hashes.push(hash);
+  state.songs.push({...clone(state.songs[0]),id,showId:show.id,title:'Prepared song '+i,
+    preparedOriginalSha256:hash,xlsSourceId:'sha256-'+hash});
+  state.notes.push({...clone(state.notes[0]),id:'dated-note-'+i,songId:id,showId:show.id,memo:'Dated correction '+i});
+ }
+ assert.equal(f.c.publicationData('g').shows.some(sw=>sw.id===show.id),false);
+ show.nopub=false;group.publishKeyPending=true;
+ binding.status='blocked';binding.lastFailure='この端末の配信データ形式を確認できません。';
+ f.c.save();await f.c.saveNow();
+ assert.equal(await f.c.RecoveryDelivery.reconcilePending(),true);
+ assert.equal(f.patches(),0);
+ assert.equal(await f.c.RecoveryDelivery.push('g',false),'sent');
+ const raw=f.remote(),wire=JSON.parse(raw),published=wire.shows.find(sw=>sw.id===show.id);
+ assert.equal(published.date,show.date);assert.deepEqual(published.absent,['Member']);
+ const songs=wire.songs.filter(song=>song.showId===show.id);
+ assert.equal(songs.length,10);
+ assert.deepEqual(songs.map(song=>wire.lib[song.libIdx].title),Array.from({length:10},(_,i)=>'Prepared song '+i));
+ assert(songs.every(song=>wire.lib[song.libIdx].useWorkbookArrangement===true));
+ assert.deepEqual(wire.notes.filter(row=>row.showId===show.id).map(row=>row.memo),Array.from({length:10},(_,i)=>'Dated correction '+i));
+ assert(hashes.every(hash=>!raw.includes(hash)));
+ assert.deepEqual(Array.from(state.songs.filter(song=>song.showId===show.id),song=>song.preparedOriginalSha256),hashes);
+ assert.equal(binding.expectedRemoteSha256,sha(raw));assert.equal(binding.status,'ready');
+ assert.equal(await f.c.RecoveryDelivery.push('g',false),'same');assert.equal(f.patches(),1);
+});
+
+test('an authenticated reformatted exact receipt clears even the old uncertain ledger without a PATCH',async()=>{
+ const f=await fixture({unknownPatch:true});await f.check();
+ f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(call=>call.action==='pushOne'));
+ await assert.rejects(()=>f.c.RecoveryDelivery.push('g',true));
+ const binding=f.c.S.recoveryDelivery.targets[0],before=f.remote();
+ assert.equal(binding.pendingDigest,sha(before));
+ const formatted=JSON.stringify(JSON.parse(before),null,2);f.setRemote(formatted);
+ assert.notEqual(sha(formatted),sha(before));
+ assert.equal(await f.c.RecoveryDelivery.reconcilePending({receiptsOnly:true}),true);
+ assert.equal(f.patches(),1);assert.equal(binding.status,'ready');assert.equal(binding.expectedRemoteSha256,sha(formatted));
+ assert.equal(f.c.RecoveryDelivery.pending('g'),false);
+});

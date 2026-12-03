@@ -567,8 +567,14 @@
         // not prevent reading it or allow an unrelated remote revision to count.
         if(!confirming)RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId));
         const remote=await readTarget(target,token,active);
+        // Our PATCH body is written with JSON.stringify. Another client can
+        // reformat that same JSON while leaving every published field intact.
+        const normalizedReceipt=confirming&&remote.digest!==target.pendingDigest
+          &&await backupDigest(JSON.stringify(remote.data))===target.pendingDigest;
+        if(!active())fail('cancelled');
+        if(normalizedReceipt)await preserveRemote(target,remote,active);
         let retry=null;
-        if(confirming&&remote.digest!==target.pendingDigest){
+        if(confirming&&!normalizedReceipt&&remote.digest!==target.pendingDigest){
           if(!stableBaseline(target,group,token,remote.digest)||receiptsOnly)fail('unknown');
           const receipt=target.pendingDigest,pendingKey=target.pendingKey,tokenDigest=await backupDigest(token);
           if(!active()||!stableBaseline(target,group,token,remote.digest)||target.pendingDigest!==receipt||target.pendingKey!==pendingKey)fail('unknown');
@@ -595,7 +601,7 @@
           ownerMerge=RecoveryDeliveryScope.mergeOwnerPublication(scope,remote.data,payloadFor(S,target.groupId));
           await preserveRemote(scope,remote,active);rebased=true;
         }
-        if(!ownerMerge&&remote.digest!==target.pendingDigest&&remote.digest!==target.expectedRemoteSha256){
+        if(!ownerMerge&&!normalizedReceipt&&remote.digest!==target.pendingDigest&&remote.digest!==target.expectedRemoteSha256){
           if(!includeBlocked||typeof RecoveryDeliveryScope.verifyUnchangedManaged!=='function')fail('source-changed');
           const scope=RecoveryDeliveryScope.extendForOwnedShows(S,RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId)).targets[0]);
           const cached=await idbGet('preserved:delivery-remote:v1:'+target.gistId+':'+target.expectedRemoteSha256);
@@ -608,7 +614,7 @@
           await preserveRemote(scope,remote,active);rebased=true;
         }
         const prior=copy(target),g=S.groups.find(g=>g.id===target.groupId),priorKey=g?.lastKey,priorPending=g?.publishKeyPending;
-        if(remote.digest===target.pendingDigest){target.expectedRemoteSha256=remote.digest;if(g){g.lastKey=target.pendingKey;g.publishKeyPending=false;}}
+        if(normalizedReceipt||remote.digest===target.pendingDigest){target.expectedRemoteSha256=remote.digest;if(g){g.lastKey=target.pendingKey;g.publishKeyPending=false;}}
         if(rebased)target.expectedRemoteSha256=remote.digest;
         if(ownerMerge){
           Object.assign(target,{preservedShowIds:ownerMerge.preservedShowIds,heldLocalShowIds:ownerMerge.heldLocalShowIds,managedLocalShowIds:ownerMerge.managedLocalShowIds,preservedShowNames:ownerMerge.preservedShowNames});

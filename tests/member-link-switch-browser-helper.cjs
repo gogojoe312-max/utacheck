@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 async function checkMemberLinkSwitch(page,width,{screenshot,transitionOnly=false}){
  const saved=await page.evaluate(async()=>{document.activeElement?.blur();await saveNow();return {state:JSON.stringify(S),ui:JSON.stringify(U),hold:startupRecoveryNetworkHold,url:location.href};});
+ const restoreDate=await require('./browser-date.cjs').withBrowserDate(page,'2026-10-25T03:00:00Z');
  const base=saved.url.split('#')[0],src={ocha:'https://gist.githubusercontent.com/qa/'+'1'.repeat(32)+'/raw/utacheck.json',rosie:'https://gist.githubusercontent.com/qa/'+'2'.repeat(32)+'/raw/utacheck.json'};
  const link=key=>{const url=new URL(base);url.searchParams.set('openShow','r-current');url.hash='g='+Buffer.from(JSON.stringify({src:src[key]})).toString('base64url');return url.href;};
  const routes=[],releases=[];let blocked='',fail='',seen={},wires;
@@ -63,6 +64,7 @@ async function checkMemberLinkSwitch(page,width,{screenshot,transitionOnly=false
  }catch(error){await screenshot(page,width,'member-link-switch-failure');throw error;}finally{
   releases.splice(0).forEach(r=>r());for(const [url,route]of routes)await page.unroute(url,route);
   await page.evaluate(async saved=>{sessionStorage.removeItem('qa-member-link-watch');preview=null;previewLoading=false;if(typeof memberLinkTransition!=='undefined')memberLinkTransition=null;history.replaceState(null,'',saved.url);S=JSON.parse(saved.state);Object.keys(U).forEach(k=>delete U[k]);Object.assign(U,JSON.parse(saved.ui));startupRecoveryNetworkHold=saved.hold;saveErr=false;renderPointers.clear();scrollingUntil=0;save();await saveNow();renderSheet();render(true);},saved);
+  await restoreDate();
  }
  return {memberUniquePerformancesPerUserFolder:true,memberExactOwnerPreviewVerified:true,memberStaleCopyReloadResolved:true,memberActiveAbsenceAndNamesWithoutCounts:true,memberSenderCurrentVersionSelected:true,memberDuplicateShowContentsPreserved:true,memberOCHAFirstPaintNeverRosie:true,memberReverseLinkFirstPaintNeverOCHA:true,memberLateOldReceiveIgnored:true,memberLinkFailureAndRetry:true,memberLinkSwitchNativeReload:true,memberLinkSwitchPrivateRECPreserved:true};
 }

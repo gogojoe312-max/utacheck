@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.93";
+const APP_VER = "16.41.58.94";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -9046,18 +9046,64 @@ function memberAbsenceNames(id = S.showId) {
     return exact || (key && matches.length === 1 ? matches[0] : name);
   }))];
 }
-function memberCanReviewAssignments(id = S.showId) {
-  // Eligibility is a boolean check, not a display-name/whole-roster projection.
-  // This runs for every lyric row and must never build all songs' member lists.
-  const absent=S.shows.find(sw=>sw.id===id)?.absent || [];
-  return Array.isArray(absent) && absent.some(mid=>!!member(mid)?.name) || memberPerformanceIsToday(id);
+function memberAssignmentEndDay(sw, now) {
+  const label = sw.endDate || sw.date || sw.day || sw.name || "";
+  const dayMs = 86400000;
+  const tokyoDay = time => Math.floor((time + 9 * 3600000) / dayMs);
+  // Legacy month/day labels have no year. Use the saved show's timestamp to
+  // disambiguate New Year when available, without substituting it for a show date.
+  const timestamp = Number(sw.ts);
+  const anchor = tokyoDay(Number.isFinite(timestamp) && timestamp >= Date.UTC(2000,0,1) && timestamp < Date.UTC(2100,0,1) ? timestamp : now);
+  const cache = memberAssignmentEndDay.cache ||= new WeakMap();
+  const saved = cache.get(sw);
+  if (saved && saved.label === label && saved.anchor === anchor) return saved.end;
+  const text = String(label).normalize("NFKC").replace(/[(][月火水木金土日](?:曜(?:日)?)?[)]/g, "");
+  const dayNumber = (year,month,day) => {
+    const date = new Date(Date.UTC(year,month-1,day));
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month-1 && date.getUTCDate() === day ? date.getTime()/dayMs : null;
+  };
+  // Parse the contiguous date expression, leaving titles, show numbers and times alone.
+  const first = /(?:^|[^0-9])((?:20\d{2}[年/.-]\d{1,2}[月/.-]\d{1,2}|^\d{6}|\d{1,2}[月/]\d{1,2})日?)(?!\d)/.exec(text);
+  const date = first && performanceDateOrder({date:first[1]});
+  let end = null;
+  if (date) {
+    let {year,month,day} = date;
+    if (!year) {
+      const anchorYear = new Date(anchor*dayMs).getUTCFullYear();
+      const nearby = [anchorYear,anchorYear-1,anchorYear+1].map(y=>({year:y,end:dayNumber(y,month,day)}))
+        .filter(candidate=>candidate.end!==null).sort((a,b)=>Math.abs(a.end-anchor)-Math.abs(b.end-anchor));
+      year = nearby[0]?.year;
+    }
+    if (year) end = dayNumber(year,month,day);
+    let tail = text.slice(first.index + first[0].length);
+    while (end !== null) {
+      const next = /^\s*[.・、,〜~–—-]\s*(?:(20\d{2})[年/.-](\d{1,2})[月/.-]|(\d{1,2})[月/])?(\d{1,2})日?(?![\d部月/])/u.exec(tail);
+      if (!next) break;
+      const explicitMonth = next[2] || next[3];
+      const nextMonth = explicitMonth ? Number(explicitMonth) : month;
+      const nextYear = next[1] ? Number(next[1]) : year + Number(!!explicitMonth && nextMonth < month);
+      const value = dayNumber(nextYear,nextMonth,Number(next[4]));
+      if (value === null || value < end) break;
+      end = value; year = nextYear; month = nextMonth;
+      tail = tail.slice(next[0].length);
+    }
+  }
+  cache.set(sw,{label,anchor,end});
+  return end;
+}
+function memberCanReviewAssignments(id = S.showId, now = Date.now()) {
+  const sw = S.shows.find(show=>show.id===id);
+  if (!sw || sw.hidden) return false;
+  const end = memberAssignmentEndDay(sw,now);
+  if (end !== null) return Math.floor((now + 9 * 3600000)/86400000) <= end;
+  // A legacy undated absence still needs its named replacement arrangement.
+  return Array.isArray(sw.absent) && sw.absent.some(mid=>!!member(mid)?.name);
 }
 function memberReviewNav() {
-  if (!VIEW() || U.allShows) return "";
+  if (!VIEW() || U.allShows || !memberCanReviewAssignments()) return "";
   const current = S.shows.find(sw => sw.id === S.showId);
-  if (!current || current.hidden) return "";
-  const absent = memberAbsenceNames();
-  if (!absent.length && (!memberPerformanceIsToday() || !SONGS().some(so => memberAbsenceChanges(so).length))) return "";
+  const absent = memberAbsenceNames(current.id);
+  if (!absent.length && !SONGS().some(so => memberAbsenceChanges(so).length)) return "";
   return '<div class="member-review-nav"><button class="member-change-alert" data-act="goabsent" data-id="'+h(current.id)+'">'
     + (absent.length ? '欠席歌割<span class="member-absent-names">'+h(absent.join("・"))+'が欠席</span>' : '歌割変更') + '</button></div>';
 }

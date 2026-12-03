@@ -866,3 +866,22 @@ test('explicit all labels survive publication validation and cannot be dropped a
  for(const value of ['全',1,null]){const bad=clone(payload);bad.subs[0].all=value;fails('payload-publication-invalid',()=>API.verifyPublication(target(),remote,bad));}
  const bad=clone(payload);bad.gsubs[0].confirmed=false;fails('payload-publication-invalid',()=>API.verifyPublication(target(),remote,bad));
 });
+
+test('explicitly shared prepared shows retain their date and workbook arrangement in both directions',()=>{
+ const s=target(),remote=publication(false),local=publication(true);
+ for(const wire of [remote,local]){wire.shows[0].date='2032-02-29';wire.lib[0].useWorkbookArrangement=true;}
+ const merged=API.mergeOwnerPublication(s,remote,local);
+ assert.equal(merged.payload.shows[0].date,'2032-02-29');
+ assert.equal(merged.payload.lib[0].useWorkbookArrangement,true);
+ const baseline=structuredClone(remote);
+ remote.lib[0].useWorkbookArrangement=false;
+ assert.equal(API.verifyUnchangedManaged(s,remote,baseline,[]),false);
+ remote.lib[0].useWorkbookArrangement=true;remote.shows[0].date='2032-03-01';
+ assert.equal(API.verifyUnchangedManaged(s,remote,baseline,[]),false);
+ local.lib[0].useWorkbookArrangement='true';
+ fails('payload-publication-invalid',()=>API.mergeOwnerPublication(s,remote,local));
+ local.lib[0].useWorkbookArrangement=true;local.shows[0].date='2031-02-29';
+ fails('payload-publication-invalid',()=>API.mergeOwnerPublication(s,remote,local));
+ delete local.shows[0].date;local.lib[0].preparedOriginalSha256='a'.repeat(64);
+ fails('payload-publication-invalid',()=>API.mergeOwnerPublication(s,remote,local));
+});

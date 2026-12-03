@@ -12,7 +12,7 @@ function fixture(){
  ],songs:['old','latest','rh','hidden'].map(showId=>({showId,groupId:'member-source'})).concat([{showId:'other',groupId:'other'}])};
  const c={S,U:{songIdx:4,showFilter:'',allShows:true},viewer:true,preview:null,preference:null,
   VIEW:()=>c.viewer,showsNewestFirst:()=>S.shows.slice().sort((a,b)=>b.ts-a.ts),liveGroups:()=>S.groups,showGroupIds:sw=>[sw.groupId],recoveryMaterialShow:()=>false,syncShowGroup(){},readViewSelection:()=>c.preference};vm.createContext(c);
- for(const name of ['performanceDateOrder','performanceSelectionOrder','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceGroups','latestPerformance','restoreViewSelection','memberDayKey','memberPerformanceIsToday'])vm.runInContext(fn(name),c);
+ for(const name of ['performanceDateOrder','performanceSelectionOrder','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceGroups','latestPerformance','restoreViewSelection','memberDayKey','memberPerformanceIsToday','memberAssignmentEndDay','memberCanReviewAssignments'])vm.runInContext(fn(name),c);
  return c;
 }
 test('member latest means actual performance date, regardless of creation order or old owner/archive metadata',()=>{
@@ -45,4 +45,23 @@ test('actual 10/24.25 labels include both days, order by the final day, and neve
 test('offline member boot repairs a stale saved REC mode before choosing the first show, without touching REC data',()=>{
  const c=fixture();c.S.recMode=true;c.S.rsongs=[{id:'keep-rec',lines:[{t:'kept'}]}];c.S.plan={slots:[{id:'keep-slot'}]};const kept=JSON.stringify([c.S.rsongs,c.S.plan]);
  c.restoreViewSelection('old',true);assert.equal(c.S.recMode,false);assert.equal(c.S.showId,'rh');assert.equal(JSON.stringify([c.S.rsongs,c.S.plan]),kept);
+});
+
+test('the selected member show is reviewable before and through its final Tokyo day',()=>{
+ const c=fixture();c.member=id=>id==='known'?{name:'甲'}:null;
+ const eligible=(show,at)=>{c.S.shows=[{id:'s',...show}];return c.memberCanReviewAssignments('s',Date.parse(at));};
+ const before='2026-12-02T02:00:00Z',last='2026-12-05T14:59:59.999Z',expired='2026-12-05T15:00:00Z';
+ for(const show of [{name:'12/5 シガコレ',ts:Date.parse(before)},{date:'2026-12-05'},
+   {name:'2026/12/3・4・5 公演'},{name:'2026/11/30〜12/5'},{name:'12/2〜2026/12/5'},
+   {name:'公演',date:'2026-12-01',endDate:'2026-12-05'}]){
+  assert(eligible(show,before));assert(eligible(show,last));assert(!eligible(show,expired));
+  assert(!eligible({...show,absent:['known']},expired),'Past absence still has history but no member notice');
+ }
+ assert(!eligible({date:'2025-12-05',absent:['known']},before));
+ assert(!eligible({name:'12/5 シガコレ',ts:Date.parse('2025-12-01T00:00:00Z')},before),'A yearless archived show does not reappear the next year');
+ assert(eligible({name:'12/31〜1/2',ts:Date.parse('2026-12-20T05:00:00Z')},'2027-01-02T14:59:59Z'));
+ assert(!eligible({name:'12/31〜1/2',ts:Date.parse('2026-12-20T05:00:00Z')},'2027-01-02T15:00:00Z'));
+ assert(eligible({name:'日付未設定',absent:['known']},expired));
+ assert(!eligible({name:'日付未設定',absent:[]},expired));
+ assert(!eligible({date:'2026-12-05',hidden:true},before));
 });

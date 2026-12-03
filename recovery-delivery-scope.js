@@ -189,9 +189,9 @@
   }
   const fields={
     publication:['version','authorId','src','groupName','members','rosters','alert','groupOrder','folderOrder','lib','songs','shows','gsubs','subs','notes','memos','focusShow'],
-    show:['id','name','ts','folder','from','nopub','hidden','absent','recoveredSourceShowId','recoverySource'],
+    show:['id','name','date','ts','folder','from','nopub','hidden','absent','recoveredSourceShowId','recoverySource'],
     song:['showId','libIdx','take','fromIdx'],
-    library:['title','credit','groups','order','lines','sections','lyricBreaks','displayCuts','groupRows','sheetName','micSheet','micMap','groupCells'],
+    library:['title','credit','useWorkbookArrangement','groups','order','lines','sections','lyricBreaks','displayCuts','groupRows','sheetName','micSheet','micMap','groupCells'],
     note:['songIdx','lineIdx','memberNames','tags','memo','hand','pitch','lineEnd','from','to','showId','at'],
     memo:['showId','songIdx','text'],sub:['showId','songIdx','lineIdx','names','confirmed','all'],gsub:['showId','songIdx','block','names','confirmed','all']
   };
@@ -231,6 +231,10 @@
       only(show,fields.show,bad);
       if(!ident(show.id)||showMap.has(show.id)||typeof show.name!=='string'||!show.name||excluded(show)||show.nopub)fail(bad);
       if(own(show,'hidden')&&![false,0,null].includes(show.hidden)||own(show,'nopub')&&![false,0,null].includes(show.nopub))fail(bad);
+      if(own(show,'date')){
+        const date=typeof show.date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(show.date)?new Date(show.date+'T00:00:00Z'):null;
+        if(!date||!Number.isFinite(date.getTime())||date.toISOString().slice(0,10)!==show.date)fail(bad);
+      }
       if(show.ts!=null&&(typeof show.ts!=='number'||!Number.isFinite(show.ts)||show.ts<0))fail(bad);
       if(show.folder!=null&&typeof show.folder!=='string'||own(show,'absent')&&!strings(show.absent))fail(bad);
       if(own(show,'from')&&show.from!==null&&show.from!==''&&!ident(show.from))fail(bad);
@@ -248,6 +252,7 @@
     for(const entry of publication.lib){
       only(entry,fields.library,bad);
       if(typeof entry.title!=='string'||!Array.isArray(entry.lines)||entry.lines.some(row=>!Array.isArray(row)||row.length<2||row.length>9||row[0]!==null&&typeof row[0]!=='string'||typeof row[1]!=='string'||row.some(cell=>cell!==null&&typeof cell!=='string')))fail(bad);
+      if(own(entry,'useWorkbookArrangement')&&typeof entry.useWorkbookArrangement!=='boolean')fail(bad);
       if(entry.credit!=null&&typeof entry.credit!=='string'||own(entry,'order')&&!strings(entry.order)||own(entry,'groups')&&!object(entry.groups))fail(bad);
       // The ordinary Excel importer emits these layout references. They are
       // required for reattaching the original workbook after a publication
@@ -427,7 +432,7 @@
       rows.gsubs.sort((a,b)=>a.block<b.block?-1:a.block>b.block?1:0);
     }
     const libraries=publication.lib.map(entry=>{
-      const content=stable({title:entry.title,credit:empty(entry.credit),
+      const content=stable({title:entry.title,credit:empty(entry.credit),useWorkbookArrangement:entry.useWorkbookArrangement===true,
       sheetName:empty(entry.sheetName),micSheet:empty(entry.micSheet),micMap:entry.micMap||{},groupCells:entry.groupCells||{},
       // Block insertion order can affect performer ordering, so retain it too.
       groups:Object.entries(entry.groups||{}),order:entry.order||[],
@@ -442,7 +447,7 @@
     });
     const result=new Map();
     for(const show of publication.shows){
-      const content={show:{id:sources.get(show.id),name:show.name,ts:optional(show.ts),folder:empty(show.folder),
+      const content={show:{id:sources.get(show.id),name:show.name,date:optional(show.date),ts:optional(show.ts),folder:empty(show.folder),
         from:sourceReference(show.from),absent:show.absent||[]},songs:(songsByShow.get(show.id)||[]).map(index=>{
           const song=publication.songs[index];
           return {library:libraries[song.libIdx],take:song.take==null?1:song.take,

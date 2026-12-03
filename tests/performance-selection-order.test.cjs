@@ -19,9 +19,9 @@ test('filtered folders exclude other groups while saved empty folders remain usa
  const html=vm.runInContext('groupedPerformanceHTML(showsFor(),x=>x.id+";",{editable:true})',c);assert(!html.includes('OCHAリリイベ'));assert(html.includes('data-drop="f:空の予定"'));assert(html.includes('data-folder="空の予定"'));assert(!html.includes('フォルダなし'));assert(html.includes('data-act="folder-actions"'));assert.equal(JSON.stringify(c.S),before);
  assert(!source.includes('manage-folders'));assert(!source.includes('selectionFolderNames'));assert(!source.includes('公演を選ぶ ·'));
 });
-test('existing unfiled performances have an explicit folderless heading and drop target',()=>{
+test('existing unfiled performances are directly visible, with their original drop target',()=>{
  const c=context();c.S.shows=[{id:'night',name:'10/10'}];const html=vm.runInContext('groupedPerformanceHTML(S.shows,x=>x.id+";",{editable:true})',c);
- assert(html.includes('フォルダなし'));assert(html.includes('data-drop="f:"'));assert(!html.includes('data-act="frename"'));
+ assert.equal(html,'<div data-drop="f:">night;</div>');
 });
 test('folder labels and drop attributes escape saved text without losing any show',()=>{
  const c=context();c.S.shows=[{id:'night',name:'10/10',folder:'A"<B'}];const html=vm.runInContext('groupedPerformanceHTML(S.shows,x=>x.id+";",{editable:true})',c);

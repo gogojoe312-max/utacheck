@@ -25,7 +25,7 @@ function fixture(){
  c.restoreViewerMember=()=>c.selected;c.viewerMembers=()=>c.S.members.slice(0,4);c.compactMemberLabel=n=>n;
  c.summaryShows=()=>c.S.shows;c.summaryShowPicker=()=>'<select id="summary-show"></select>';c.summarySongs=()=>c.U.allShows?c.S.songs:c.SONGS();c.showName=id=>c.S.shows.find(s=>s.id===(id||c.S.showId))?.name||'';
  vm.createContext(c);
- for(const name of ['assignmentIsAll','performanceDateOrder','memberDayKey','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceIsToday','viewerMemberName','assignmentMembers','viewerMemberIds','viewerAssignmentIds','viewerAssignmentNames','absentVersionNames','noteInArrangement','rowNo','memberAbsenceNames','memberCanReviewAssignments','recordAssignmentChange','confirmAbsentAssignments','memberReviewNav','memberAbsenceContext','memberAbsenceChanges','absenceSelectableMembers','memberAbsenceRows','viewMemberAbsence','viewerSummaryBody','lineStatus','blockStatus','viewAbsent'])if(source.includes('function '+name+'('))vm.runInContext(read(name),c);
+ for(const name of ['assignmentIsAll','performanceDateOrder','memberDayKey','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceIsToday','viewerMemberName','assignmentMembers','viewerMemberIds','viewerAssignmentIds','viewerAssignmentNames','absentVersionNames','noteInArrangement','rowNo','memberAbsenceNames','memberAssignmentEndDay','memberCanReviewAssignments','recordAssignmentChange','confirmAbsentAssignments','memberReviewNav','memberAbsenceContext','memberAbsenceChanges','absenceSelectableMembers','memberAbsenceRows','viewMemberAbsence','viewerSummaryBody','lineStatus','blockStatus','viewAbsent'])if(source.includes('function '+name+'('))vm.runInContext(read(name),c);
  for(const so of c.S.songs){
   const key=so.showId+'|'+so.id;
   for(const [index,after] of Object.entries(c.S.subs[key]||{}))c.recordAssignmentChange(so,'lines',Number(index),after);
@@ -228,8 +228,8 @@ test('A/B assignments expand to actual people before applying the three-person u
  assert.equal(c.memberAbsenceChanges(so,'m2',true).length,0);
 });
 
-test('selected historical absence shows the formal absentee without counts and preserves original aliases',()=>{
- const c=fixture();c.S.members.push({id:'north-short',name:'北'},{id:'north-full',name:'北原'});c.viewerMembers=()=>[c.member('north-full'),c.member('m2')];c.S.shows[0].date='2026-10-14';c.S.shows[0].absent=['north-short','north-full'];const before=JSON.stringify(c.S);
+test('selected upcoming absence shows the formal absentee without counts and preserves original aliases',()=>{
+ const c=fixture();c.S.members.push({id:'north-short',name:'北'},{id:'north-full',name:'北原'});c.viewerMembers=()=>[c.member('north-full'),c.member('m2')];c.S.shows[0].date='2026-10-18';c.S.shows[0].absent=['north-short','north-full'];const before=JSON.stringify(c.S);
  const banner=c.memberReviewNav();assert(banner.includes('欠席歌割'));assert(banner.includes('北原が欠席'));assert(!banner.includes('北原・北'));assert(!/\d+件/.test(banner));assert(c.viewMemberAbsence().includes('北原が欠席'));assert.equal(JSON.stringify(c.S),before);
  c.S.shows[0].absent=['north-short'];assert(c.memberReviewNav().includes('北原が欠席'));c.U.allShows=true;assert.equal(c.memberReviewNav(),'');
 });
@@ -237,5 +237,5 @@ test('selected historical absence shows the formal absentee without counts and p
 test('per-row member assignment eligibility never projects the full absence roster',()=>{
  const c=fixture();c.memberAbsenceNames=()=>{throw Error('The display-only roster must not run for each lyric row');};
  for(let i=0;i<2500;i++)assert.equal(c.memberCanReviewAssignments('show'),true);
- c.S.shows[0].absent=['unknown-id'];assert.equal(c.memberCanReviewAssignments('show'),true,'The current-day rule still applies');c.S.shows[0].date='2026-10-14';assert.equal(c.memberCanReviewAssignments('show'),false);c.S.shows[0].absent=['m1'];assert.equal(c.memberCanReviewAssignments('show'),true,'Historical active absence stays available');
+ c.S.shows[0].absent=['unknown-id'];assert.equal(c.memberCanReviewAssignments('show'),true,'The current-day rule still applies');c.S.shows[0].date='2026-10-14';assert.equal(c.memberCanReviewAssignments('show'),false);c.S.shows[0].absent=['m1'];assert.equal(c.memberCanReviewAssignments('show'),false,'Dated historical absences expire even when marked absent');
 });

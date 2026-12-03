@@ -37,7 +37,7 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
   },{groupId,groupName});
   const op=(id,type,packet)=>({id,type,packet,sha256:createHash('sha256').update(JSON.stringify(packet)).digest('hex')});
   const add=op('qa-name-op','live-addition',{app:'utacheck-live-addition',version:2,
-    target:{groupName,memberNames:['斉藤','北原','合丁']},
+    target:{groupName,memberNames:['斉藤','北原','合丁'],publish:true},
     show:{id:showId,name:'合成の追加公演（表記違い）',date:'2031-03-05',ts:Date.UTC(2031,2,5)},
     songs:books.map((b,i)=>({id:'qa-remap-song-'+i,title:'合成演目'+i,originalSha256:b.sha256}))});
   const operations=[add,...books.map((b,i)=>op('qa-name-file-'+i,'original-excel',b))];
@@ -45,7 +45,7 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
   const preserved=()=>page.evaluate(({previousIds,showId})=>JSON.stringify({
     groups:S.groups,members:S.members.filter(m=>previousIds.includes(m.id)),shows:S.shows.filter(s=>s.id!==showId),
     songs:S.songs.filter(s=>s.showId!==showId),rsongs:S.rsongs,notes:S.notes,recs:S.recs,plan:S.plan,
-    scope:S.groupId,publication:publicationData('qa-name-group').shows.map(s=>s.id),
+    scope:S.groupId,publication:publicationData('qa-name-group').shows.map(s=>s.id).filter(id=>id!==showId),
   }),{previousIds,showId});
   const sourceSha='c'.repeat(40), manifest={app:'utacheck-private-preparation',version:1,owner:'gogojoe312-max',
     revision:'qa-name-retry',createdAt:'2031-03-05T00:00:00Z',operations};
@@ -105,11 +105,28 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
       ['表記違いの歌詞','未登録の担当の歌詞','同名の担当の歌詞','別の担当の歌詞'].map(s=>s+i));
   }
   await screenshot(page,width,'owner-received-unknown-performers');
+  // Reproduce the previous importer on a device which already wrote a song 2 note.
+  await page.evaluate(async showId=>{
+    const show=S.shows.find(sw=>sw.id===showId);
+    if(show.nopub)throw Error('Explicitly group-targeted set was created private');
+    show.nopub=true;
+    S.notes.push({id:'qa-held-live-note',showId,songId:'qa-remap-song-1',lineIdx:0,memberIds:['qa-saito'],
+      tags:['音程'],memo:'二曲目の合成指摘',at:1});
+    save();await saveNow();
+    if(publicationData('qa-name-group').notes.some(note=>note.memo==='二曲目の合成指摘'))throw Error('Fixture did not reproduce held note');
+  },showId);
   await page.reload();
   await page.waitForFunction(showId=>normalStartupInitialized && U.view==='live' && S.showId===showId,showId);
   await page.evaluate(()=>window.__qaReleaseShow());
   assert.deepEqual(await snapshot(),first,'Reload must preserve all originals and the same scoped performer IDs');
-  assert(!await page.evaluate(showId=>publicationData('qa-name-group').shows.some(sw=>sw.id===showId),showId));
+  await page.waitForFunction(showId=>!S.shows.find(sw=>sw.id===showId).nopub && !PrivatePreparationUI.isReceiving(),showId);
+  const delivery=await page.evaluate(showId=>{
+    const target=publicationData('qa-name-group'),other=publicationData('qa-stage-group');
+    const note=target.notes.find(row=>row.memo==='二曲目の合成指摘'),wire=target.songs[note?.songIdx];
+    return {copies:target.shows.filter(sw=>sw.id===showId).length,show:wire?.showId,title:target.lib[wire?.libIdx]?.title,
+      tagged:note?.tags,foreign:other.shows.some(sw=>sw.id===showId)||other.notes.some(n=>n.memo==='二曲目の合成指摘')};
+  },showId);
+  assert.deepEqual(delivery,{copies:1,show:showId,title:'合成演目1',tagged:['音程'],foreign:false});
   for (const recMode of [false,true]) {
     // Start once in another artist's LIVE group and once in the intended artist's REC.
     const expected=await page.evaluate(async recMode=>{
