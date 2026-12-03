@@ -381,6 +381,7 @@
  function operationAdapters(operations=[],preparedLiveSongs){
   return {schedule:RecordingScheduleUpdate.apply,recording:mergeRecordingAddition,operations,preparedLiveSongs,
    buildSong:typeof buildSong==='function'?buildSong:undefined,groupDisplayName:typeof groupDisplayName==='function'?groupDisplayName:undefined,
+   memberNameKey:typeof viewerMemberName==='function'?viewerMemberName:undefined,
    recordingUpdate:(current,packet,context)=>{
     if(typeof root.RecordingPreparationUpdate?.apply!=='function')throw failure('REC_UPDATE_UNSUPPORTED');
     return root.RecordingPreparationUpdate.apply(current,packet,context);
@@ -549,7 +550,10 @@
    setStatus({kind:code==='PREPARATION_SOURCE_RECHECK_FAILED'?'offline':code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code:error.sourceCode||code,stage:error.sourceStage,reason,operationTitle:currentOperation?.packet?.songs?.[0]?.title||currentOperation?.packet?.song?.title||currentOperation?.id});
    if(code==='DEFERRED')queueResume(reason);
    return {status:status.kind,code};
-  }finally{running=false;}
+  }finally{
+   running=false;
+   if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);
+  }
  }
  async function importFile(file){
   if(running)return {status:'busy'};

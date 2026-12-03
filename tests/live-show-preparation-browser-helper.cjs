@@ -10,13 +10,15 @@ async function checkLiveShowPreparation(page, width, {screenshot}) {
     S.groups.find(g => g.id === 'qa-rec-only-fresh').name = groupName;
     const roster = memberNames.map((name, i) => {
       const id = 'qa-stage-person-' + i;
-      S.members.push({id, name});
+      // Existing owner backups retain display spelling and incomplete song rosters.
+      // The actual line assignment still proves which registered singer is used.
+      S.members.push({id, name:i === 0 ? '合 甲' : name});
       return id;
     });
     S.shows.push({id:'qa-stage-anchor', groupId:'qa-stage-group', name:'合成の既存公演', ts:1});
     for (let i = 0; i < 2; i++) {
       const song = {id:'qa-stage-anchor-' + i, groupId:'qa-stage-group', showId:'qa-stage-anchor',
-        title:'既存の合成曲' + i, take:1, roster:roster.slice(), blocks:{},
+        title:'既存の合成曲' + i, take:1, roster:roster.filter((_,index) => index !== 1), blocks:{},
         lines:[{t:'既存の合成テキスト' + i, label:'全', parts:roster.slice()}]};
       song.sig = songSig(song);
       S.songs.push(song);
