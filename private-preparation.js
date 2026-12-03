@@ -91,14 +91,33 @@
    if(explicit.size!==1)continue;
    const groupId=[...explicit][0],scoped=evidence.get(groupId);
    if(!scoped)continue;
-   for(const memberId of song.roster||[])scoped.add(memberId);
+   // A restored roster can omit people who still have assignments in this song.
+   const collect=ids=>{if(Array.isArray(ids))for(const memberId of ids)scoped.add(memberId);};
+   collect(song.roster);
+   for(const ids of Object.values(song.blocks||{}))collect(ids);
+   for(const line of song.lines||[]){collect(line?.parts);collect(line?.main);collect(line?.extra);}
   }
   const candidates=names.filter(g=>evidence.get(g.id)?.size);
   if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)fail('ADDITION_CONFLICT');
   const group=candidates[0],scoped=evidence.get(group.id),byName=new Map();
+  const scopedMembers=members.filter(member=>scoped.has(member.id)),selectedIds=new Set();
+  const artistKey=value=>value.normalize('NFKC').replace(/\s/g,'').toLowerCase();
+  const scopedKey=name=>{
+   if(typeof name!=='string'||!adapters.memberNameKey)return null;
+   const qualifier=name.normalize('NFKC').match(/\(([^()]*)\)\s*$/);
+   if(qualifier&&artistKey(qualifier[1])!==artistKey(groupName))return null;
+   return adapters.memberNameKey(name);
+  };
   for(const name of memberNames){
-   const found=members.filter(member=>member.name===name&&scoped.has(member.id));
-   if(found.length!==1||!id(found[0].id)||members.filter(member=>member.id===found[0].id).length!==1)fail('UNKNOWN_MEMBER');
+   // Keep the exact source ID when older data contains both 西﨑 and 西崎.
+   // Only an unambiguous, full normalized name can bridge a legacy spelling.
+   let found=scopedMembers.filter(member=>member.name===name);
+   if(!found.length){
+    const key=scopedKey(name);
+    if(key)found=scopedMembers.filter(member=>scopedKey(member.name)===key);
+   }
+   if(found.length!==1||!id(found[0].id)||members.filter(member=>member.id===found[0].id).length!==1||selectedIds.has(found[0].id))fail('UNKNOWN_MEMBER');
+   selectedIds.add(found[0].id);
    byName.set(name,found[0]);
   }
   const addMember=name=>{

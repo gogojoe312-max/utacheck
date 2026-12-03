@@ -381,6 +381,7 @@
  function operationAdapters(operations=[],preparedLiveSongs){
   return {schedule:RecordingScheduleUpdate.apply,recording:mergeRecordingAddition,operations,preparedLiveSongs,
    buildSong:typeof buildSong==='function'?buildSong:undefined,groupDisplayName:typeof groupDisplayName==='function'?groupDisplayName:undefined,
+   memberNameKey:typeof viewerMemberName==='function'?viewerMemberName:undefined,
    recordingUpdate:(current,packet,context)=>{
     if(typeof root.RecordingPreparationUpdate?.apply!=='function')throw failure('REC_UPDATE_UNSUPPORTED');
     return root.RecordingPreparationUpdate.apply(current,packet,context);
