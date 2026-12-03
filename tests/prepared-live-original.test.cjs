@@ -21,7 +21,7 @@ function setup() {
   for (const name of ['NAMESEP', 'HAMO_RE', 'cleanName', 'looksName'])
     vm.runInContext(source.match(new RegExp('^const ' + name + ' = .+$', 'm'))[0], context);
   for (const name of ['cleanText','softText','stripParens','splitNames','nameScore','pickSheet','trimExcelRange','readBubbles','parseXLSX','finalize','buildSong',
-    'startupExcelDigest','readOriginalExcel','originalExcelSheet','originalExcelLayout','inspectOriginalExcel','originalExcelGroupRepair','originalExcelAttachment',
+    'compactMemberLabel','viewerMemberName','startupExcelDigest','readOriginalExcel','originalExcelSheet','originalExcelLayout','inspectOriginalExcel','originalExcelGroupRepair','originalExcelAttachment',
     'attachOriginalExcelMetadata','applyOriginalDisplayCuts','prepareOriginalExcelAttachment']) {
     const start = source.indexOf('function ' + name + '(');
     assert.notEqual(start, -1, name);
@@ -79,10 +79,67 @@ test('a private show only links its assigned Full workbook, even if another vers
   const correct = await packet(full), other = await packet(variant), so = state.songs[0];
   assert.notEqual(correct.sha256,other.sha256);
   so.preparedOriginalSha256 = correct.sha256;
+  const person = state.members[0], sourceName = person.name;
+  person.name = sourceName + '（OCHA NORMA）';
+  so.preparedWorkbookMembers = [[person.id,person.name,sourceName]];
+  assert.equal(await c.inspectOriginalExcel(so,new Blob([full]),{},state), true);
+  assert.equal(await c.inspectOriginalExcel(so,new Blob([variant]),{},state), false);
+  const edited = structuredClone(state);
+  edited.members[0].name = '別の人';
+  assert.equal(await c.inspectOriginalExcel(edited.songs[0],new Blob([full]),{},edited), false);
   assert.equal((await c.prepareOriginalExcelAttachment(state,other)).linked, 0);
   assert.equal(so.xlsSourceId, undefined);
   const result = await c.prepareOriginalExcelAttachment(state,correct);
   assert.equal(result.linked, 1);
   assert.equal(result.state.songs[0].xlsSourceId,'sha256-' + correct.sha256);
   assert.equal((await c.prepareOriginalExcelAttachment(result.state,other)).linked, 0);
+});
+
+test('existing LIVE show resolves only unique scoped legacy names and actual assignment IDs', () => {
+  const P = require('../private-preparation.js');
+  const context = setup();
+  const names = ['合甲','合乙','西﨑'];
+  const state = {
+    groups:[{id:'live',name:'OCHA NORMA'}, {id:'rec',name:'OCHA NORMA',recordingOnly:true}],
+    shows:[{id:'stage',groupId:'live'}, {id:'rec-show',groupId:'rec',hidden:true}],
+    members:[{id:'person-a',name:'合甲（OCHA NORMA）'}, {id:'person-b',name:'合 乙'},
+      {id:'person-c',name:'西崎'}, {id:'rec-c',name:'西﨑'}],
+    songs:[{id:'anchor',showId:'stage',groupId:'live',roster:['person-a'],blocks:{B:['person-b']},
+      lines:[{parts:[],main:[],extra:['person-c']}]},
+      {id:'hidden',showId:'rec-show',groupId:'rec',roster:['rec-c'],lines:[]}],
+    rsongs:[{id:'rec-song',groupId:'rec',roster:['rec-c']}],
+  };
+  const op = {type:'live-addition',id:'add-legacy-live',sha256:'1'.repeat(64),packet:{
+    app:'utacheck-live-addition',version:2,target:{groupName:'OCHA NORMA',memberNames:names},
+    show:{id:'next',name:'追加公演',date:'2031-12-05',ts:10},
+    songs:[{id:'next-song',parsed:{title:'合成',order:names,lines:[['全','合成']]}}],
+  }};
+  const apply = (existing, packet = op) => P.apply(existing, packet, {buildSong:context.buildSong,memberNameKey:context.viewerMemberName});
+  const roster = existing => Array.from(apply(existing).state.songs.at(-1).roster);
+  const original = structuredClone(state);
+  assert.deepEqual(roster(state), ['person-a','person-b','person-c']);
+  assert.deepEqual(state, original);
+
+  // With both forms in the LIVE song, the exact stored one keeps precedence.
+  const both = structuredClone(state);
+  both.members.push({id:'exact-c',name:'西﨑'});
+  both.songs[0].lines[0].main.push('exact-c');
+  assert.deepEqual(roster(both), ['person-a','person-b','exact-c']);
+
+  const unknown = existing => assert.throws(() => apply(existing), {preparationCode:'UNKNOWN_MEMBER'});
+  const ambiguous = structuredClone(state);
+  ambiguous.members.push({id:'another-c',name:'西崎（OCHA NORMA）'});
+  ambiguous.songs[0].lines[0].parts.push('another-c');
+  unknown(ambiguous);
+  const missing = structuredClone(state);
+  missing.songs[0].lines[0].extra = [];
+  unknown(missing); // matching REC member is outside the LIVE song.
+  const otherArtist = structuredClone(state);
+  otherArtist.groups[0].name = '他グループ';
+  const otherPacket = structuredClone(op);
+  otherPacket.packet.target.groupName = '他グループ';
+  assert.throws(() => apply(otherArtist,otherPacket), {preparationCode:'UNKNOWN_MEMBER'});
+  const short = structuredClone(state);
+  short.members[0].name = '合';
+  unknown(short);
 });

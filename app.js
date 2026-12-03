@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.90";
+const APP_VER = "16.41.58.91";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1804,6 +1804,43 @@ function restoreRecordingSelection() {
   }
   // Missing materials can arrive later; only a new deliberate choice replaces this preference.
   return !!selected;
+}
+
+function ownerLinkedShowId() {
+  if (!location.search?.includes("openShow=") || /^#[ge]=/.test(location.hash) || VIEW() || preview || previewLoading) return "";
+  const id = new URL(location.href).searchParams.get("openShow") || "";
+  return /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}$/.test(id) ? id : "";
+}
+function clearOwnerShowLink() {
+  const url = new URL(location.href);
+  url.searchParams.delete("openShow");
+  history.replaceState(history.state, "", url);
+}
+function openOwnerLiveShow(id) {
+  if (!recordingInboxCanWrite() || VIEW() || preview || previewLoading || /^#[ge]=/.test(location.hash)
+      || REC || recordingStartPending || recordingFinalizePending || U.sheet || U.menu || U.busy || U.importing || U.showRecovery) return false;
+  const matches = S.shows.filter(sw => sw.id === id && !sw.hidden && !recoveryMaterialShow(sw));
+  if (matches.length !== 1 || !S.songs.some(so => so.showId === id && !so.hidden)) return false;
+  const sw = matches[0];
+  const groupId = showDeliveryGroupId(sw) || sw.groupId || "";
+  if (U.showFilter && U.showFilter !== groupId) U.showFilter = groupId;
+  S.recMode = false;
+  S.showId = id;
+  U.view = "live"; U.songIdx = 0; U.picker = false; U.allShows = false; U.overview = false;
+  syncShowGroup(); rememberViewSelection(); save();
+  return true;
+}
+function receivedOwnerShowHTML(shows) {
+  if (VIEW() || preview || S.recMode || U.showFilter === "__archive__") return "";
+  const pinned = new Set(S.songs.filter(so => !so.hidden && so.preparedOriginalSha256).map(so => so.showId));
+  const sw = shows.find(sw => sw.nopub && !sw.hidden && !recoveryMaterialShow(sw) && pinned.has(sw.id));
+  const receive = typeof PrivatePreparationUI === "undefined" ? "" : '<details><summary>公演の受信状況</summary>'+PrivatePreparationUI.settingsHTML()+'<button class="chip sm" data-act="private-preparation-check">受信を確認</button></details>';
+  return (sw ? '<button class="ghost" data-act="owner-show-open" data-id="'+h(sw.id)+'">受信した公演　'+h(sw.name)+' を開く</button>' : "") + receive;
+}
+function linkedOwnerShowWaitingHTML() {
+  const status = typeof PrivatePreparationUI === "undefined" ? "" : PrivatePreparationUI.settingsHTML();
+  return '<div class="hd"><b>公演を開く</b></div><div class="scroll pad" data-owner-show-waiting><p>この公演は、まだこの端末に表示できません。受信すると自動で開きます。</p>'+status+
+    '<button class="primary" data-act="owner-show-retry">受信を確認</button><button class="ghost" data-act="owner-show-cancel">戻る</button></div>';
 }
 
 function selectShow(id) {
@@ -5563,12 +5600,19 @@ function excelSourceCandidates(so) {
   return out;
 }
 // Original Excel recovery only compares exact sheet/row data. It never remaps lyrics.
-function originalExcelLayout(so, resolveName = id => member(id)?.name, original) {
+function originalExcelLayout(so, resolveName = id => member(id)?.name, original, verifiedDigest) {
   if (!so || !so.sheetName || !Array.isArray(so.lines) || !so.lines.some(l => l.t && l.lcell)) return "";
   const text = value => String(value == null ? "" : value);
+  // Compare the source spelling only for the exact person resolved when this workbook was received.
+  const bindings = verifiedDigest && so.preparedOriginalSha256 === verifiedDigest && Array.isArray(so.preparedWorkbookMembers) ? so.preparedWorkbookMembers : null;
   const named = ids => (ids || []).map(id => {
     const name = resolveName(id);
     if (typeof name !== "string" || !name) throw new Error("元Excelの担当名を確認できません。");
+    if (bindings) {
+      const matched = bindings.find(binding => binding[0] === id && binding[1] === name);
+      if (matched) return matched[2];
+      if (bindings.some(binding => binding[2] === name && binding[0] !== id)) throw new Error("元Excelの担当者IDが一致しません。");
+    }
     return name;
   }).sort();
   const pairs = obj => Object.keys(obj || {}).sort().map(k => [k, obj[k]]);
@@ -5632,7 +5676,7 @@ async function readOriginalExcel(blob, prepared = {}) {
       if (gridCells > 1500000) return null;
     }
   }
-  Object.assign(prepared,{bytes,workbook:wb,originalRanges,validated:true});
+  Object.assign(prepared,{bytes,workbook:wb,originalRanges,digest,validated:true});
   prepared.songs ||= new Map(); prepared.layouts ||= new Map();
   cache.set(digest,prepared);
   while (cache.size > 12 || [...cache.values()].reduce((n,value) => n + value.bytes.byteLength,0) > 32*1024*1024) cache.delete(cache.keys().next().value);
@@ -5666,7 +5710,7 @@ async function inspectOriginalExcel(so, blob, prepared, current = S) {
   if (!source || !source.workbook.SheetNames.includes(so.sheetName)
     || so.micSheet && !source.workbook.SheetNames.includes(so.micSheet)) return false;
   const candidate = await originalExcelSheet(source,so.sheetName,current,so);
-  const expected = originalExcelLayout(so,id => (current.members || []).find(m => m.id === id)?.name,candidate);
+  const expected = originalExcelLayout(so,id => (current.members || []).find(m => m.id === id)?.name,candidate,source.digest);
   return source.layouts.get(candidate) === expected;
 }
 // Expand only missing A/B definitions proven by the original workbook.
@@ -5723,7 +5767,7 @@ async function originalExcelAttachment(so, blob, prepared = {}, current = S) {
       lines:base.lines.map((line,i) => ({...line,...(line.cut==null&&expected.lines[i].cut?{cut:1}:{}),cell:line.cell || expected.lines[i].cell,
         lcell:line.lcell || expected.lines[i].lcell,extraCell:line.extraCell || expected.lines[i].extraCell,
         raw:line.raw ?? expected.lines[i].raw,labelRaw:line.labelRaw ?? expected.lines[i].labelRaw,extraRaw:line.extraRaw ?? expected.lines[i].extraRaw}))});};
-    const matches = (repaired,expected) => !!repaired && originalExcelLayout(repaired,id => (current.members || []).find(m => m.id === id)?.name,expected) === originalExcelLayout(expected,id => id);
+    const matches = (repaired,expected) => !!repaired && originalExcelLayout(repaired,id => (current.members || []).find(m => m.id === id)?.name,expected,source.digest) === originalExcelLayout(expected,id => id);
     let repaired = repair(candidate);
     if (matches(repaired,candidate)) { candidates.push(repaired); continue; }
     // Before range trimming was introduced, sheet_to_json started at !ref's
@@ -6411,6 +6455,17 @@ function render(background = false) {
     document.activeElement?.blur();
     U.menu = null; U.sheet = null; U.picker = false;
     app.dataset.screen = "member-loading"; app.innerHTML = linkedScreen; renderSheet(); return;
+  }
+  const requestedShowId = booted && ownerLinkedShowId();
+  if (requestedShowId && !REC && !recordingStartPending && !recordingFinalizePending && !U.sheet && !U.menu && !U.busy && !U.importing && !U.showRecovery && !typingNow()) {
+    if (!(typeof PrivatePreparationUI !== "undefined" && PrivatePreparationUI.isReceiving()) && openOwnerLiveShow(requestedShowId)) clearOwnerShowLink();
+    else {
+      if (!app.querySelector("[data-owner-show-waiting]")) {
+        app.innerHTML = linkedOwnerShowWaitingHTML();
+        renderSheet();
+      }
+      return;
+    }
   }
   if (typeof reconcileNewAbsenceSongs === "function" && reconcileNewAbsenceSongs()) save();
   // Cached member data may have the same version as the server (or be offline),
@@ -11305,6 +11360,7 @@ function viewSetup() {
     <p class="note">フォルダを開いて公演を選択 · ⣿をドラッグして並べ替え · フォルダ内は新しい日付順</p>
     <div class="organize-create"><button class="primary" data-act="newshow">＋ 公演を追加</button><button class="chip" data-act="newfolder">＋ フォルダ</button></div>
     ${U.showFilter !== "__archive__" ? `<div class="performance-folder-order"><span class="note">フォルダ：${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? "手動順" : "新しい日付順"}</span>${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? '<button class="chip sm" data-act="folder-sort">新しい日付順に戻す</button>' : ""}</div>` : ""}
+    ${receivedOwnerShowHTML(allShows)}
     ${shows}
     ${U.showFilter === "__archive__" ? '<button class="ghost" data-act="showfilter" data-id="">通常の公演に戻る</button>' : ''}
 
@@ -12894,6 +12950,9 @@ document.addEventListener("click", async (e) => {
     case "show-actions": U.menu = {kind:"organize",mode:"actions",id}; renderSheet(); break;
     case "editshow": U.menu = {kind:"organize",mode:"show",id}; renderSheet(); break;
     case "org-close": document.activeElement?.blur(); U.menu = null; renderSheet(); break;
+    case "owner-show-open": if (openOwnerLiveShow(id)) render(); break;
+    case "owner-show-cancel": clearOwnerShowLink(); render(); break;
+    case "owner-show-retry": if (ownerLinkedShowId() && typeof PrivatePreparationUI !== "undefined") void PrivatePreparationUI.receive(true); break;
     case "useshow": selectShow(id); U.view = "live"; render(); break;
     case "copyshow": { U.menu = null; dupShow(id); renderSheet(); break; }
     // つまんで重ねる以外にも、ボタンでフォルダに入れられるようにする
