@@ -60,6 +60,105 @@
   }
   return manifest;
  }
+ // Version 2 appends a private show to one proven, existing LIVE group.
+ // A v1 receiver rejects the version and target before making any changes.
+ function mergeExistingLiveShow(current,packet,adapters){
+  safePacket(packet);
+  only(packet,['app','version','target','show','songs']);
+  only(packet.target,['groupName','memberNames']);only(packet.show,['id','name','date','ts']);
+  const named=value=>typeof value==='string'&&value.length>0&&value.length<=400&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
+  const {groupName,memberNames}=packet.target,show=packet.show;
+  if(packet.app!=='utacheck-live-addition'||packet.version!==2||!named(groupName)||!Array.isArray(memberNames)
+   ||!memberNames.length||memberNames.length>200||!memberNames.every(named)||new Set(memberNames).size!==memberNames.length
+   ||!id(show.id)||!named(show.name)||typeof show.date!=='string'||!/^\d{4}-\d\d-\d\d$/.test(show.date)
+   ||!Number.isFinite(Date.parse(show.date+'T00:00:00Z'))||new Date(show.date+'T00:00:00Z').toISOString().slice(0,10)!==show.date
+   ||!Number.isSafeInteger(show.ts)||show.ts<0||!Array.isArray(packet.songs)||!packet.songs.length||packet.songs.length>300)fail('INVALID_OPERATION');
+  if(typeof adapters.buildSong!=='function')fail('LIVE_BUILD_UNSUPPORTED');
+
+  const groups=current.groups||[],shows=current.shows||[],songs=current.songs||[],members=current.members||[];
+  const names=groups.filter(g=>g.id&&(adapters.groupDisplayName?adapters.groupDisplayName(g):g.name)===groupName);
+  const showsById=new Map(shows.map(sw=>[sw.id,sw]));
+  if(showsById.size!==shows.length)fail('ADDITION_CONFLICT');
+  const evidence=new Map(names.map(group=>[group.id,new Set()]));
+  for(const song of songs){
+   const sw=showsById.get(song.showId);
+   if(!sw||sw.hidden||sw.recoverySource==='original-workbooks'||song.hidden||song.recoveredFromOriginalExcel)continue;
+   // Never infer a LIVE registration from REC rows, an unrelated imported song,
+   // or a mixed show's folder/name. Require an explicit, consistent binding.
+   const bindings=sw.deliveryMode==='song'?[song.groupId,song.deliveryGroupId]
+    :[sw.groupId,sw.deliveryGroupId,song.groupId,song.deliveryGroupId];
+   const explicit=new Set(bindings.filter(Boolean));
+   if(explicit.size!==1)continue;
+   const groupId=[...explicit][0],scoped=evidence.get(groupId);
+   if(!scoped)continue;
+   for(const memberId of song.roster||[])scoped.add(memberId);
+  }
+  const candidates=names.filter(g=>evidence.get(g.id)?.size);
+  if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)fail('ADDITION_CONFLICT');
+  const group=candidates[0],scoped=evidence.get(group.id),byName=new Map();
+  for(const name of memberNames){
+   const found=members.filter(member=>member.name===name&&scoped.has(member.id));
+   if(found.length!==1||!id(found[0].id)||members.filter(member=>member.id===found[0].id).length!==1)fail('UNKNOWN_MEMBER');
+   byName.set(name,found[0]);
+  }
+  const addMember=name=>{
+   const member=byName.get(name);
+   if(!member)fail('UNKNOWN_MEMBER');
+   return member;
+  };
+
+  const usedIds=new Set([...shows,...songs,...(current.rsongs||[])].map(item=>item.id));
+  for(const entry of current.trash||[])for(const item of [...(entry.shows||[]),...(entry.songs||[])])usedIds.add(item.id);
+  if(usedIds.has(show.id))fail('ADDITION_CONFLICT');
+  usedIds.add(show.id);
+  const boundShows=new Set(songs.filter(song=>song.groupId===group.id||song.deliveryGroupId===group.id).map(song=>song.showId));
+  if(shows.some(sw=>(sw.groupId===group.id||sw.deliveryGroupId===group.id||boundShows.has(sw.id))
+   &&String(sw.name||'').trim().normalize('NFC')===show.name.normalize('NFC')&&(!sw.date||sw.date===show.date)))fail('ADDITION_CONFLICT');
+
+  for(const item of packet.songs){
+   if(!object(item))fail('INVALID_MANIFEST');
+   if(own(item,'parsed'))only(item,['id','parsed'],['originalSha256']);
+   else{only(item,['id','title','originalSha256']);if(!named(item.title))fail('INVALID_OPERATION');}
+   if(own(item,'originalSha256')&&(typeof item.originalSha256!=='string'||!/^[a-f0-9]{64}$/.test(item.originalSha256)))fail('INVALID_OPERATION');
+   if(!id(item.id)||usedIds.has(item.id))fail('ADDITION_CONFLICT');
+   usedIds.add(item.id);
+  }
+  const added=packet.songs.map(item=>{
+   let p=item.parsed;
+   if(!own(item,'parsed')){
+    const original=adapters.preparedLiveSongs?.get(item.id);
+    if(!original||original.sha256!==item.originalSha256||!object(original.parsed))fail('LIVE_ORIGINAL_NOT_PREPARED');
+    p={...original.parsed,title:item.title};
+   }
+   only(p,['title','lines'],['credit','order','groups','groupCells','groupRows','sheetName','micSheet','micMap','cutRows']);
+   const cell=value=>typeof value==='string'&&/^(?:[A-Z]{0,3}[1-9]\d{0,6})?$/.test(value);
+   if(!named(p.title)||!Array.isArray(p.lines)||!p.lines.length||p.lines.length>5000
+    ||own(p,'credit')&&(typeof p.credit!=='string'||p.credit.length>12000)
+    ||own(p,'sheetName')&&(typeof p.sheetName!=='string'||!p.sheetName.trim()||p.sheetName.length>400||/[\x00-\x1f\x7f]/.test(p.sheetName))||own(p,'micSheet')&&p.micSheet!==''
+    ||own(p,'micMap')&&p.micMap!==null&&(!object(p.micMap)||Object.keys(p.micMap).length)
+    ||own(p,'cutRows')&&(!Number.isSafeInteger(p.cutRows)||p.cutRows<0||p.cutRows>5000)
+    ||own(p,'order')&&(!Array.isArray(p.order)||p.order.length>200||!p.order.every(named)))fail('INVALID_OPERATION');
+   if(own(p,'groups')&&(!object(p.groups)||Object.keys(p.groups).length>200
+    ||Object.entries(p.groups).some(([name,people])=>!named(name)||Object.prototype.hasOwnProperty.call(Object.prototype,name)
+     ||!Array.isArray(people)||!people.length||people.length>200||!people.every(named))))fail('INVALID_OPERATION');
+   if(own(p,'groupCells')&&(!object(p.groupCells)||Object.entries(p.groupCells).some(([name,addr])=>!own(p.groups||{},name)||!cell(addr))))fail('INVALID_OPERATION');
+   if(own(p,'groupRows')){
+    if(!Array.isArray(p.groupRows)||p.groupRows.length>5000)fail('INVALID_OPERATION');
+    for(const row of p.groupRows){only(row,['b','ncell','lcell']);if(typeof row.b!=='string'||!own(p.groups||{},row.b)||!cell(row.ncell)||!cell(row.lcell))fail('INVALID_OPERATION');}
+   }
+   if(!p.lines.every(row=>Array.isArray(row)&&row.length>=2&&row.length<=9
+    &&row.every(value=>typeof value==='string'&&value.length<=16000)
+    &&[2,3,5].every(index=>row.length<=index||cell(row[index]))
+    &&(row.length<9||['','blank','cut'].includes(row[8])))
+    ||!p.lines.some(row=>row[1].trim()))fail('INVALID_OPERATION');
+   // Use the native import with an isolated member lookup. This retains Excel
+   // cells, block boundaries, continuation rows and the native song signature.
+   const built=adapters.buildSong(p,{addMember,uid:()=>item.id});
+   if(!built||built.id!==item.id||built.lines?.length!==p.lines.length)fail('INVALID_OPERATION');
+   return {...built,groupId:group.id,showId:show.id,take:1,...(item.originalSha256?{preparedOriginalSha256:item.originalSha256}:{})};
+  });
+  return {state:{...current,shows:[...shows,{...show,groupId:group.id,nopub:true}],songs:[...songs,...added]},shows:1,songs:added.length};
+ }
  function mergeLive(current,packet){
   only(packet,['app','version','group','show','members','songs'],['source']);
   if(packet.app!=='utacheck-live-addition'||packet.version!==1)fail('INVALID_OPERATION');
@@ -277,7 +376,7 @@
    result=already?{state:{...current},songs:0,slots:0}:adapters.recording(current,packet,{strictMemberIdentity:true});
    // This preparation is personal; all new recording groups must remain private.
    if(result.state.groups.slice((current.groups||[]).length).some(g=>!g.nopub||g.src||g.gistId||g.key))fail('PRIVATE_CONNECTION_FIELD');
-  }else if(operation.type==='live-addition')result=mergeLive(current,operation.packet);
+  }else if(operation.type==='live-addition')result=operation.packet?.version===2?mergeExistingLiveShow(current,operation.packet,adapters):mergeLive(current,operation.packet);
   else if(operation.type==='live-update')result=mergeLiveUpdate(current,operation.packet);
   else if(operation.type==='material-update')result=mergeMaterialUpdate(current,operation.packet);
   else if(operation.type==='recording-update'){

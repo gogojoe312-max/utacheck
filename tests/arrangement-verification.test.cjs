@@ -38,3 +38,13 @@ test('shipped catalog contains fingerprints and addresses without source lyrics 
  for(const rule of rules){assert.match(rule.fingerprint,/^[a-f0-9]{64}$/);assert(rule.cutCells.length>0);assert(rule.cutCells.every(c=>/^[A-Z]+[1-9]\d*$/.test(c)));
   assert.deepEqual(Object.keys(rule).sort(),['id','sheetName','rowCount','fingerprint','cutCells','sourceCutCells'].sort());}
 });
+
+test('the selected workbook keeps its arrangement when an older cut matches every lyric and cell',async()=>{
+ const {song,rule}=await fixture();
+ for(const source of [{preparedOriginalSha256:'9'.repeat(64)},{useWorkbookArrangement:true}]){
+  const full={...song,...source};
+  assert.equal(await A.plan(full,[rule],webcrypto),null);
+  assert.equal(full.lines.some(line=>line.cut),false);
+ }
+ assert.deepEqual((await A.plan(song,[rule],webcrypto)).indices,[1]);
+});

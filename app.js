@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.89";
+const APP_VER = "16.41.58.90";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2890,6 +2890,7 @@ function buildSong(parsed, local) {
   const so = { id: makeSongId(), title: parsed.title || "無題", credit: parsed.credit || "", lines,
     roster, blocks: groups, blockCells: parsed.groupCells || {}, blockRows: parsed.groupRows || [], sheetName: parsed.sheetName || "",
     micSheet: parsed.micSheet || "", micMap: parsed.micMap || null };
+  if (parsed.useWorkbookArrangement === true) so.useWorkbookArrangement = true;
   // Section markers are optional in older publications. Preserve explicit names only.
   (Array.isArray(parsed.sections) ? parsed.sections : []).forEach(section => {
     if (Number.isInteger(section.lineIdx) && lines[section.lineIdx] && typeof section.name === "string" && section.name.trim()) {
@@ -2950,7 +2951,7 @@ function stripParens(t) {
 }
 function splitNames(label) {
   // 括弧の中に「＋」があることがある（全（松原＋坂本Oct下））ので、区切る前に括弧を外す
-  return stripParens(String(label || "")).split(NAMESEP)
+  return stripParens(String(label || "").replace(/[（(]\s*ハモ\s*[）)]/g,"")).split(NAMESEP)
     .map((t) => t.trim())
     .filter((t) => t && t.length < 6 && !/[（()）※★☆]/.test(t)); // 長いもの・括弧や記号は名前ではない
 }
@@ -6113,6 +6114,7 @@ async function prepareOriginalExcelAttachment(current, packet, {isActive = () =>
   const updates = new Map();
   for (let i=0; i<targets.length; i++) {
     const so = targets[i]; active();
+    if (so.preparedOriginalSha256 && so.preparedOriginalSha256 !== packet.sha256) continue;
     if (so.hidden || !Array.isArray(so.lines) || !(so.xls || so.xlsSourceId || so.sheetName || so.lines.some(l => l.cell || l.lcell))) continue;
     let repaired;
     try {
@@ -14290,6 +14292,8 @@ function publicationData(gid, previous, isolatedLibraries = false) {
       });
       const displayCuts = x.lines.flatMap((l, lineIdx) => typeof l.sourceCut === "boolean" ? [{lineIdx, hidden:!!l.cut, sourceCut:l.sourceCut}] : []);
       const excel = {
+        // Preserve an explicitly selected arrangement when this show is later shared.
+        ...(x.useWorkbookArrangement === true || /^[a-f0-9]{64}$/.test(x.preparedOriginalSha256 || '') ? {useWorkbookArrangement:true} : {}),
         ...(x.sheetName ? {sheetName:x.sheetName} : {}),
         ...(x.micSheet ? {micSheet:x.micSheet} : {}),
         ...(x.micMap && Object.keys(x.micMap).length ? {micMap:x.micMap} : {}),

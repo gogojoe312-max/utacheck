@@ -6,6 +6,9 @@
  const digest=async(value,cryptoProvider=root.crypto)=>[...new Uint8Array(await cryptoProvider.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('');
  async function plan(song,catalog,cryptoProvider=root.crypto){
   if(!Array.isArray(song?.lines))return null;
+  // A show prepared from a specific workbook already has its source cuts. A
+  // legacy arrangement may share every lyric and address with the Full sheet.
+  if(song.useWorkbookArrangement===true||/^[a-f0-9]{64}$/.test(song.preparedOriginalSha256||''))return null;
   const count=song.lines.filter(line=>String(line.t||'').trim()).length;
   const candidates=catalog.filter(rule=>rule.sheetName===song.sheetName&&rule.rowCount===count);
   if(!candidates.length)return null;
