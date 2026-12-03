@@ -256,7 +256,7 @@ Reversible song-size display acceptance:
   preview reads, then immediately save/reload and receive/render the member view.
   Do not suppress WebKit blob access errors or remove them from the browser gate.
 
-Member first-screen / same-day changes acceptance:
+Member first-screen / assignment visibility acceptance:
 - Open the actual settings メンバー画面を見る button, then the received member
   指摘 screen. Keep sender focus on an older show, older cached showId and device
   preference, newer creation timestamps on older shows, hidden/foreign shows,
@@ -265,9 +265,9 @@ Member first-screen / same-day changes acceptance:
   rehearsals. Manual historical browsing stays put during in-session receives;
   native reload and the resume handler return to latest. Test no-preference boot.
 - Keep assignment overrides/confirmations for yesterday, today, future and unknown
-  dates in the received data. Manual-only changes expose notices/cards/badges
-  only on the Tokyo calendar day; active absence shows follow the newer
-  per-performance rule below. Check actual changed-person picker and lyric navigation;
+  dates in the received data. Show published assignment changes from receipt
+  through the final Tokyo calendar day of the performance. Check the actual
+  changed-person picker and lyric navigation;
   effective changed assignments and ordinary feedback remain intact on other days.
   With the screen open, cross Tokyo midnight and inspect the actual rendered UI.
   Include real source notation 10/24.25: both days apply and sorting uses the last.
@@ -321,11 +321,10 @@ Member URL / same-name performance acceptance:
   selector and prove ending preview restores every source copy and private REC.
 - Selected active absence arrangements expose a clearly colored 欠席歌割 action
   and the absent members' formal names, without counts (北/北原 collapse to 北原).
-  This current requirement supersedes the older same-day-only rule for ACTIVE
-  ABSENCE shows. Historical/future active absence stays reviewable on its own
-  show, including after midnight; another show's absence must never leak onto a
-  normal show or the all-performances view. Manual-only changes retain the
-  same-day rule. Open the actual action, member picker, changed lyric and return;
+  Both normal changes and dated absence notices expire at the Tokyo midnight
+  immediately following their final performance day, including on an open screen.
+  Keep legacy undated absences accessible on their selected performance. Scope
+  each notice to its own show. Open the action, member picker, changed lyric and return;
   receive/save/reload, source-focused normal/absence switches and no-count UI.
 - In ONE browser profile, receive/save Rosie, leave the document, then open the
   OCHA member URL with OCHA's network response held. Observe every #app mutation

@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 async function checkAbsenceReplacement(page,width,{screenshot}){
  const saved=await page.evaluate(async()=>{document.activeElement?.blur();await saveNow();return {state:JSON.stringify(S),ui:JSON.stringify(U),hold:startupRecoveryNetworkHold};});
+ const restoreDate=await require('./browser-date.cjs').withBrowserDate(page,'2026-11-01T03:00:00Z');
  const names=['斉藤','広本','米村','窪田','中山','西﨑','北原','筒井'];
  try{
   const bytes=await page.evaluate(async()=>{
@@ -53,6 +54,6 @@ async function checkAbsenceReplacement(page,width,{screenshot}){
   assert.match(await page.locator('.member-absence-change').first().innerText(),/斉藤/);await screenshot(page,width,'absence-replacement-member-received');
   await page.evaluate(async()=>{save();await saveNow();});await page.reload();await page.waitForFunction(()=>normalStartupInitialized);await page.evaluate(()=>{U.view='absent';renderPointers.clear();scrollingUntil=0;render(true);});assert.deepEqual(await page.locator('#summary-member option').allTextContents(),['全員',...names]);
   return {absenceReplacementOneTap:true,absenceReplacementKeepsPresentPartners:true,absenceReplacementBlocksAndAliases:true,absenceOCHAOrderAndNoDuplicateNames:true,absenceReplacementOriginalExcelExportAndReload:true,absenceReplacementMemberReceiveAndReload:true};
- }finally{await page.evaluate(async s=>{document.activeElement?.blur();S=JSON.parse(s.state);Object.keys(U).forEach(k=>delete U[k]);Object.assign(U,JSON.parse(s.ui));startupRecoveryNetworkHold=s.hold;saveErr=false;renderPointers.clear();scrollingUntil=0;save();await saveNow();window.qaContent=()=>JSON.stringify(Object.fromEntries(['groups','shows','songs','rsongs','notes','memos','staffMemos','recs','plan'].map(k=>[k,S[k]])));render(true);},saved);}
+ }finally{await page.evaluate(async s=>{document.activeElement?.blur();S=JSON.parse(s.state);Object.keys(U).forEach(k=>delete U[k]);Object.assign(U,JSON.parse(s.ui));startupRecoveryNetworkHold=s.hold;saveErr=false;renderPointers.clear();scrollingUntil=0;save();await saveNow();window.qaContent=()=>JSON.stringify(Object.fromEntries(['groups','shows','songs','rsongs','notes','memos','staffMemos','recs','plan'].map(k=>[k,S[k]])));render(true);},saved);await restoreDate();}
 }
 module.exports={checkAbsenceReplacement};

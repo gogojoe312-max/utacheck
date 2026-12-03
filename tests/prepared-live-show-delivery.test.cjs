@@ -92,6 +92,11 @@ test('repair requires an authorized operation, matching receipt and unambiguous 
     ['hidden show',s=>{s.shows.at(-1).hidden=true;}],
     ['recovered source',s=>{s.shows.at(-1).recoverySource='original-workbooks';}],
     ['REC-only destination',s=>{s.groups[0].recordingOnly=true;}],
+    ['ambiguous LIVE destinations with the same display name',s=>{
+      s.groups[1].name=s.groups[0].name;
+      s.songs.push({id:'other-song',showId:'other-show',groupId:'other',
+        roster:['member-a'],lines:[{t:'合成',parts:['member-a']}]});
+    }],
     ['duplicate show ID',s=>{s.shows.push({...s.shows.at(-1)});}],
   ];
   for(const [label,change] of cases) {

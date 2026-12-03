@@ -1,7 +1,12 @@
 'use strict';
 const assert=require('node:assert/strict'),X=require('../vendor/xlsx.full.min.js');
+const {withBrowserDate}=require('./browser-date.cjs');
 const people=['橋田','吉田','小野田','村越','植村','松原','島川','上村','相馬'];
-async function checkAbsenceAllHeadings(page,width,{screenshot,only='',workbook=null,wire=null}){
+async function checkAbsenceAllHeadings(page,width,options){
+ const restoreDate=await withBrowserDate(page,'2026-11-08T03:00:00Z');
+ try{return await runAbsenceAllHeadings(page,width,options);}finally{await restoreDate();}
+}
+async function runAbsenceAllHeadings(page,width,{screenshot,only='',workbook=null,wire=null}){
  const bytes=workbook||(()=>{const b=X.utils.book_new(),rows=[['A','橋田・植村・島川・上村'],['B','吉田・小野田・村越・松原・相馬'],['小野田','全を選ぶ合成の歌詞']];for(const name of people)rows.push(['全','見出しの直前の合成歌詞'],['','#'+name+'自己紹介'],['村越','（お名前は？）'],[name,'「'+name+'の自己紹介」']);rows.push(['A','ブロックの歌詞']);X.utils.book_append_sheet(b,X.utils.aoa_to_sheet(rows),'歌割');return Buffer.from(X.write(b,{type:'buffer',bookType:'xlsx'}));})();
  await page.evaluate(async people=>{S=Object.assign(structuredClone(S0),{viewer:false,recMode:false,ghToken:'',src:'',bkGistId:'',autoPub:false,groupId:'g',showId:'show',groups:[{id:'g',name:'ロージークロニクル'},{id:'private',name:'配信しない',nopub:true}],shows:[{id:'show',groupId:'g',name:'2026/11/8 新宿Reny 小野田欠席',absent:[]}],members:people.map(name=>({id:'p-'+name,name})),rosters:{ロージークロニクル:[...people,'全','A','間奏']},songs:[],rsongs:[],notes:[],pubNotes:[],recs:{kept:{dur:3}},plan:{slots:[]}});startupRecoveryNetworkHold=true;Object.assign(U,{view:'setup',showFilter:'g',menu:null,sheet:null,picker:false,overview:false,draw:false,focus:'',songIdx:0});save();await saveNow();renderPointers.clear();scrollingUntil=0;render(true);},people);
  const chooser=page.waitForEvent('filechooser');await page.locator('[data-act="pickfile"]').click();await(await chooser).setFiles({name:workbook?'M04_バラ色アンソロージー_歌割.xlsx':'自己紹介の合成歌割.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:bytes});await page.waitForFunction(()=>!U.importing&&U.view==='live'&&song()?.lines.some(l=>l.t.includes('自己紹介')));
@@ -44,7 +49,11 @@ async function checkAbsenceAllHeadings(page,width,{screenshot,only='',workbook=n
 }
 module.exports={checkAbsenceAllHeadings};
 
-async function checkMemberLargePicker(page,width,{screenshot}){
+async function checkMemberLargePicker(page,width,options){
+ const restoreDate=await withBrowserDate(page,'2026-11-07T03:00:00Z');
+ try{return await runMemberLargePicker(page,width,options);}finally{await restoreDate();}
+}
+async function runMemberLargePicker(page,width,{screenshot}){
  const names=['橋田','吉田','小野田','村越','植村','松原','島川','上村','相馬'];
  const packet={version:1,authorId:'large-member-fixture',groupName:'ロージークロニクル',members:[...names,'全','A','間奏','お客さん',...Array.from({length:58},(_,i)=>'旧登録名'+i)].map(name=>({name})),rosters:{},focusShow:'large-show-0',
   lib:Array.from({length:19},(_,i)=>({title:'選曲確認の合成曲'+i,order:names,groups:{A:names.slice(0,4),B:names.slice(4)},lines:Array.from({length:12},(_,j)=>[j%3===0?'全':j%3===1?'小野田':'A','保持する合成歌詞'+j,'A'+(j+1),'B'+(j+1),'','','',''])})),
