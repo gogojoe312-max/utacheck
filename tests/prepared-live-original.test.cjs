@@ -75,7 +75,7 @@ test('harmony after a named singer preserves the source label without adding a m
 test('a private show only links its assigned Full workbook, even if another version would give identical lyric/assignment cells', async () => {
   const c = setup(), full = book('Full'), variant = book('別サイズ'), state = await material(c, full);
   const packet = async bytes => ({app:'utacheck-original-excel',version:1,name:'歌割.xlsx',size:bytes.length,
-    sha256:await c.startupExcelDigest(new Blob([bytes])),base64:bytes.toString('base64')});
+    sha256:await c.startupExcelDigest(new Blob([bytes])),base64:Buffer.from(bytes).toString('base64')});
   const correct = await packet(full), other = await packet(variant), so = state.songs[0];
   assert.notEqual(correct.sha256,other.sha256);
   so.preparedOriginalSha256 = correct.sha256;
