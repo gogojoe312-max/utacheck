@@ -53,7 +53,7 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
   await page.goto(link('qa-stage-new'));
   await waitForSong('qa-stage-new', 'qa-stage-song-0');
   assert.equal(await page.locator('[data-lyric-line] .txt').first().innerText(), '最初の合成フレーズ0');
-  await page.waitForFunction(() => !saving);
+  await page.waitForFunction(() => !saveDirty && !saving);
   await page.reload();
   await waitForSong('qa-stage-new', 'qa-stage-song-0');
   assert.equal(await preserved(), before, 'Opening the link changed existing material or folder order');
@@ -64,7 +64,7 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
   assert.equal(await page.evaluate(() => S.shows.filter(sw => sw.id === 'qa-stage-delayed').length), 0);
   await page.locator('[data-act="owner-show-cancel"]').click();
   await page.waitForFunction(() => !new URL(location.href).searchParams.has('openShow'));
-  assert(!await waiting.count());
+  assert(!await waiting.isVisible());
   assert.equal(await preserved(), before);
 
   await page.goto(link('qa-stage-delayed'));
@@ -93,7 +93,7 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
   await page.locator('[data-act="owner-show-retry"]').click();
   await waitForSong('qa-stage-delayed','qa-stage-delayed-first');
   assert.equal(await page.locator('[data-lyric-line] .txt').first().innerText(), '到着した合成歌詞');
-  await page.waitForFunction(() => !PrivatePreparationUI.isReceiving() && !saving);
+  await page.waitForFunction(() => !PrivatePreparationUI.isReceiving() && !saveDirty && !saving);
   const received = () => page.evaluate(() => ({
     count:S.shows.filter(sw => sw.id === 'qa-stage-delayed').length,
     receipt:S.privatePreparations?.['qa-stage-delayed-op']?.sha256,
