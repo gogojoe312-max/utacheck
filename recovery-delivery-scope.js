@@ -367,7 +367,7 @@
     if(!result.size||!group.has(gid)||privateGroup(group.get(gid)))return result;
     for(const song of state.songs){
       const entry=result.get(song.showId);
-      if(!entry || excluded(song)||song.recoveredFromOriginalExcel||song.deliveryGroupId==='')continue;
+      if(!entry || excluded(song)||song.nopub||song.recoveredFromOriginalExcel||song.deliveryGroupId==='')continue;
       const show=entry.show;
       const marked=song.memberDeliveryOverride===true&&song.deliveryGroupId===gid&&song.groupId===gid;
       if(!marked&&(show.nopub||[show.groupId,show.deliveryGroupId,song.groupId,song.deliveryGroupId].some(id=>privateGroup(group.get(id)))))continue;

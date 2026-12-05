@@ -7,7 +7,7 @@ function fixture(){const S={groups:[{id:'empty',name:'グループ1'},{id:'archi
  songs:[{id:'original',showId:'archiveShow',groupId:'archive',recoveredFromOriginalExcel:true,lines:[{t:'保持する歌詞'}]},{id:'song',showId:'show',groupId:'live',lines:[]}],
  rsongs:[{id:'rec-song',groupId:'rec',lines:[{t:'REC歌詞'}]}],notes:[{id:'note',songId:'song',showId:'show',memo:'保持'}],plan:{slots:[{id:'slot',songId:'rec-song'}]},folders:{},staffMemos:{'show|song':'PRIVATE'},ghToken:''};
  const c=require('./inbox-test-context.cjs')({S,U:{showFilter:''},VIEW:()=>false,showsNewestFirst:()=>S.shows,rememberViewSelection(){},render(){},renderSheet(){}});
- for(const name of ['autoShowGroupId','recoveryMaterialShow','liveGroups','showDeliveryGroupId','songDeliveryGroupId','showGroupIds','showsFor','setShowFilter','showDeliveryLabel'])vm.runInContext(read(name),c);
+ for(const name of ['autoShowGroupId','recoveryMaterialShow','liveGroups','showDeliveryGroupId','editableLiveDeliverySong','songDeliveryGroupId','showHasPublishedSongOverride','showGroupIds','showsFor','setShowFilter','showDeliveryLabel'])vm.runInContext(read(name),c);
  return c;
 }
 test('live groups omit REC-only, recovery-only and unused migration defaults without mutating data',()=>{const c=fixture(),raw=JSON.stringify(c.S);assert.deepEqual(Array.from(c.liveGroups(),g=>g.id),['live']);assert.equal(JSON.stringify(c.S),raw);});

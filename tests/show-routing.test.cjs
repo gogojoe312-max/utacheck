@@ -253,3 +253,19 @@ test('private folder metadata and mismatched private-show annotations never ente
  c.S.notes.push({songId:'a',showId:'private-show',memberIds:[],tags:[],lineIdx:0,memo:'PRIVATE NOTE'});c.S.memos['private-show|a']='PRIVATE MEMO';const before=JSON.stringify(c.S);
  const payload=run("publicationData('ocha')");assert.deepEqual(Array.from(payload.folderOrder),['public folder']);assert(!JSON.stringify(payload).includes('PRIVATE'));assert.equal(JSON.stringify(c.S),before);
 });
+
+test('hidden and recovery-only songs in a normal mixed show do not block its chosen live song',()=>{
+ const {c,run}=setup();Object.assign(c.S.shows[0],{groupId:'ocha',deliveryMode:'song'});
+ for(const [id,flag] of [['archive','archive'],['hidden','hidden'],['private','nopub'],['source','recoveredFromOriginalExcel']]){
+  c.S.songs.push({...c.S.songs[0],id,title:id,groupId:'rose',deliveryGroupId:'rose',[flag]:true});
+ }
+ run("setSongDelivery(['a'],'rose')");
+ assert.deepEqual(Array.from(run("publicationData('rose').lib"),entry=>entry.title),['曲A','曲B']);
+});
+
+test('opting out of an unresolved legacy show never infers a new recipient for an untouched sibling',()=>{
+ const {c,run}=setup();c.S.shows[0].name='合同公演';c.S.songs[1].showId='o';
+ assert.equal(run("songDeliveryGroupId(S.songs[1])"),'');
+ run("setSongDelivery(['a'],'')");
+ assert.equal(run("songDeliveryGroupId(S.songs[1])"),'');assert.equal(run("publicationData('rose').songs.length"),0);
+});

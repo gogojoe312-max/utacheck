@@ -1652,6 +1652,8 @@ function editableLiveDeliverySong(so, sw) {
 function songDeliveryGroupId(so) {
   if (so.deliveryGroupId === "") return "";
   const sw = S.shows.find(sw => sw.id === so.showId);
+  // Archived rows and recovery workbooks can coexist with live songs in older saves.
+  if (sw?.deliveryMode === "song" && (so.hidden || so.archive || so.archived || so.nopub || so.recoveredFromOriginalExcel)) return "";
   // Only the owner's song picker can override the private default of a mixed show.
   if (so.memberDeliveryOverride === true && sw?.deliveryMode === "song" && so.groupId === so.deliveryGroupId
       && editableLiveDeliverySong(so, sw) && S.groups.some(g => g.id === so.deliveryGroupId && !g.recordingOnly)) return so.deliveryGroupId;
@@ -1693,7 +1695,7 @@ function setSongDelivery(ids, groupId) {
     const so = S.songs.find(x => x.id === id);
     const sw = so && S.shows.find(show => show.id === so.showId);
     if (!so || !editableLiveDeliverySong(so, sw)) continue;
-    if (groupId && sw.deliveryMode !== "song" && (sw.nopub || groupId !== showDeliveryGroupId(sw))) {
+    if (sw.deliveryMode !== "song" && (sw.nopub || groupId !== showDeliveryGroupId(sw) || !groupId && !sw.groupId)) {
       // Freeze the effective defaults before changing the meaning of stored import groups.
       const siblings = S.songs.filter(x => x.showId === sw.id);
       const routes = siblings.map(songDeliveryGroupId);
