@@ -59,7 +59,7 @@
     return fields;
   }
 
-  function open(link, initialState, storage) {
+  function open(link, initialState, storage, codec) {
     const src = source(link?.src), cacheKey = prefix + src;
     // The caller supplies a fresh S0. Refuse to bootstrap from a loaded profile.
     if (!initialState || initialState.ghToken || initialState.bkGistId || initialState.recoveryDelivery
@@ -74,7 +74,14 @@
         previous = storage.getItem(cacheKey);
         if (previous) {
           const cache = JSON.parse(previous);
-          const fields = cache?.src === src && receivedFields(cache.data);
+          let data = cache?.src === src ? cache.data : null;
+          if (data && 'songLib' in data) {
+            // An incomplete index must never silently replace missing lyrics with empty lines.
+            const valid = codec && Array.isArray(data.songLib) && Array.isArray(data.songs) &&
+              data.songs.every(song => Number.isInteger(song?.L) && song.L >= 0 && Array.isArray(data.songLib[song.L]));
+            data = valid ? codec.unpack(data) : null;
+          }
+          const fields = receivedFields(data);
           if (fields) {
             Object.assign(state,fields);
             group.name = typeof cache.name === 'string' ? cache.name : state.srcGroup || '';
@@ -91,8 +98,18 @@
       const data = receivedFields(current);
       if (!data) return false;
       try {
-        const raw = JSON.stringify({src,name:currentGroup.name || '',data});
-        if (raw !== previous) storage.setItem(cacheKey,raw);
+        const raw = JSON.stringify({src,name:currentGroup.name || '',data:codec ? codec.pack(data) : data});
+        if (raw !== previous) {
+          const stored = storage.getItem(cacheKey);
+          if (stored && stored !== previous) {
+            // An older tab can save its selected show after a newer tab received an update.
+            let latest;
+            try { latest = JSON.parse(stored); } catch (_) { /* Replace an unreadable cache. */ }
+            if (latest?.src === src && Number.isFinite(latest.data?.setlistVer) &&
+                Number.isFinite(data.setlistVer) && latest.data.setlistVer >= data.setlistVer) return false;
+          }
+          storage.setItem(cacheKey,raw);
+        }
         previous = raw;
         return true;
       } catch (_) { return false; }

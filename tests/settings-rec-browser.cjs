@@ -35,6 +35,7 @@ const {checkSongDeliveryChoice}=require('./song-delivery-choice-browser-helper.c
 const {checkNoteNavigationDelivery}=require('./note-navigation-delivery-browser-helper.cjs');
 const {checkMemberLinkSwitch}=require('./member-link-switch-browser-helper.cjs');
 const {checkMemberProtectedStartup}=require('./member-protected-startup-browser-helper.cjs');
+const {checkMemberShowParity}=require('./member-show-parity-browser-helper.cjs');
 const {checkRecordingBrowse}=require('./recording-browse-browser-helper.cjs');
 const {checkArrangementDevice}=require('./arrangement-device-browser-helper.cjs');
 const {checkMemberRoster}=require('./member-roster-browser-helper.cjs');
@@ -164,6 +165,7 @@ async function readableTitles(page,rec){
    const noteNavigationDeliveryResult=await checkNoteNavigationDelivery(page,width,{screenshot});
    const memberLinkSwitchResult=await checkMemberLinkSwitch(page,width,{screenshot});
    const memberProtectedStartup=await checkMemberProtectedStartup(page,width,{browser});
+   const memberShowParity=await checkMemberShowParity(page,width,{browser,screenshot});
    const recSegmentResult=await checkRecordingSegmentSections(page,width,{screenshot});
    const recAddedBarsResult=await checkRecordingAddedBars(page,width,{screenshot,promptNext:reply=>{promptReply=reply;}});
    const liveNoteResult=await checkLiveNoteInput(page,width,{screenshot});
@@ -224,7 +226,7 @@ async function readableTitles(page,rec){
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
    contexts.add(audioContext);await audioContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
    const passiveAudioResult=await checkPassiveAudio(audioContext,origin,width,{screenshot});await audioContext.close();contexts.delete(audioContext);
-   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...memberLinkSwitchResult,...memberProtectedStartup,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,...blockedMemberDelivery,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
+   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...memberLinkSwitchResult,...memberProtectedStartup,...memberShowParity,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,...blockedMemberDelivery,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
   }
   assert.deepEqual(errors,[]);assert.equal(blocked.filter(x=>x.method!=='GET').length,0);
   const report={passed:true,engine,results,errors,blocked,externalRequestsAllowed:0,syntheticDataOnly:true};

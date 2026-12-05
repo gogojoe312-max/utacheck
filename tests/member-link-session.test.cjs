@@ -81,3 +81,68 @@ test('denied or damaged viewer storage permits fresh use without consulting or w
   assert.equal(reads,0);
   assert.throws(()=>session.open({src:first},{...fresh(),groups:[{id:'editor'}]},null),/fresh/);
 });
+
+test('the same-source cache keeps all published performances in a quota that fits the unique lyrics', () => {
+  const app = require('node:fs').readFileSync(require.resolve('../app.js'),'utf8');
+  const pack = app.slice(app.indexOf('function packState('),app.indexOf('function unpackState('));
+  const unpackAt = app.indexOf('function unpackState(');
+  const unpack = app.slice(unpackAt,app.indexOf('\n}',unpackAt)+2);
+  const codec = new Function(pack+'\n'+unpack+'\nreturn {pack:packState,unpack:unpackState}')();
+  const entries = new Map([['utacheck.v1','original-editor']]);
+  const limit = 42000;
+  const storage = {
+    getItem:k=>entries.get(k) || null,
+    setItem(k,v){if (v.length>limit) throw Error('quota'); entries.set(k,v);}
+  };
+  const link={src:first}, original=session.open(link,fresh(),storage);
+  receive(original.state);
+  assert.equal(original.save(original.state),true);
+  const current = session.open(link,fresh(),storage,codec);
+  assert.equal(current.state.pubNotes[0].memo,'指摘','read an earlier expanded cache');
+  current.state.setlistVer++;
+  const sharedLines=Array.from({length:100},(_,i)=>({t:'合成歌詞'+i+'a'.repeat(90),parts:['member'],extra:[]}));
+  for(let i=0;i<24;i++){
+    const showId='show-'+i;
+    current.state.shows.push({id:showId,name:'合成公演'+i});
+    current.state.songs.push({id:'song-'+i,groupId:current.state.groupId,showId,lines:structuredClone(sharedLines)});
+  }
+  assert(JSON.stringify(current.state).length>limit*4);
+  assert.equal(current.save(current.state),true);
+  const restored=session.open(link,fresh(),storage,codec).state;
+  assert.deepEqual(restored.shows,current.state.shows);
+  assert.deepEqual(restored.songs,current.state.songs);
+  assert.deepEqual(restored.pubNotes,current.state.pubNotes);
+  assert.notEqual(restored.songs[1].lines,restored.songs[2].lines);
+  assert.equal(entries.get('utacheck.v1'),'original-editor');
+  assert.equal(session.open({src:other},fresh(),storage,codec).state.songs.length,0);
+
+  const k=[...entries.keys()].find(k=>k.startsWith('utacheck.member-cache:'));
+  const damaged=JSON.parse(entries.get(k));
+  damaged.data.songs[1].L=99999;
+  entries.set(k,JSON.stringify(damaged));
+  assert.equal(session.open(link,fresh(),storage,codec).state.songs.length,0);
+});
+
+test('returning to an older tab cannot replace a newer source cache with its previous show list',()=>{
+  const entries=new Map(), storage={getItem:k=>entries.get(k)||null,setItem:(k,v)=>entries.set(k,v)};
+  const link={src:first}, older=session.open(link,fresh(),storage);
+  receive(older.state);assert.equal(older.save(older.state),true);
+  const newer=session.open(link,fresh(),storage);
+  newer.state.setlistVer++;
+  newer.state.shows.push({id:'additional',name:'追加の合成公演'});
+  newer.state.songs.push({...newer.state.songs[0],id:'additional-song',showId:'additional'});
+  assert.equal(newer.save(newer.state),true);
+  older.state.seen={song:123};
+  assert.equal(older.save(older.state),false);
+  assert.deepEqual(session.open(link,fresh(),storage).state.shows,newer.state.shows);
+  const peer=session.open(link,fresh(),storage), corrected=session.open(link,fresh(),storage);
+  corrected.state.shows.push({id:'same-version',name:'同一版の合成公演'});
+  corrected.state.songs.push({...corrected.state.songs[0],id:'third-song',showId:'same-version'});
+  assert.equal(corrected.save(corrected.state),true);
+  peer.state.seen={first:1};
+  assert.equal(peer.save(peer.state),false);
+  const current=session.open(link,fresh(),storage);
+  assert.deepEqual(current.state.shows,corrected.state.shows);
+  current.state.setlistVer=10;
+  assert.equal(current.save(current.state),true,'a server reset may replace a cache observed by this session');
+});

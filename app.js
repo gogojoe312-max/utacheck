@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.97";
+const APP_VER = "16.41.58.98";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1846,7 +1846,7 @@ function restoreViewSelection(previousShowId = S.showId, initial = false) {
     return false;
   }
   const validGroup = id => S.groups.some(g => g.id === id);
-  U.showFilter = saved.showFilter === "__unassigned__" || saved.showFilter === "__archive__" && !VIEW() || liveGroups().some(g => g.id === saved.showFilter) ? saved.showFilter : "";
+  U.showFilter = !VIEW() && (saved.showFilter === "__unassigned__" || saved.showFilter === "__archive__" || liveGroups().some(g => g.id === saved.showFilter)) ? saved.showFilter : "";
   // Restore the LIVE artist even when booting in REC, without changing its song.
   if (S.recMode) return false;
   // A viewer can only reopen a performance included in this source's data.
@@ -1967,6 +1967,8 @@ function setShowDelivery(id, groupId) {
 }
 
 function showsFor() {
+  // All member screens navigate the same performances from this publication.
+  if (VIEW()) return summaryShows();
   const gid = U.showFilter;
   const all = showsNewestFirst().filter((x) => !x.hidden);
   if (gid === "__archive__") return VIEW() ? [] : showsNewestFirst().filter(recoveryMaterialShow);
@@ -2760,7 +2762,7 @@ function beginMemberSession(entry, home = rememberMemberHome) {
   let storage;
   try { storage = window.localStorage; } catch (_) { /* Memory-only browser. */ }
   const link = {...entry, src:latestRaw(entry.src)};
-  isolatedMemberSession = MemberLinkSession.open(link, {...S0,deviceId:uid()+uid()}, storage);
+  isolatedMemberSession = MemberLinkSession.open(link, {...S0,deviceId:uid()+uid()}, storage, {pack:packState,unpack:unpackState});
   rememberMemberHome = home;
   startupOriginalSnapshotRaw = null;
   const viewer = isolatedMemberSession.state;
@@ -2772,6 +2774,7 @@ function beginMemberSession(entry, home = rememberMemberHome) {
   Object.assign(U, {view:"summary", mode:"member", allShows:false, songIdx:0, memberShowChosen:false,
     memberName:"", memberScope:"", sumOpen:"", menu:null, sheet:null, picker:false, overview:false,
     summaryReturn:null, lyricTarget:null, showFilter:""});
+  if (viewer.songs.length) restoreViewSelection(viewer.showId, true);
   restoreViewerMember();
   recordingInboxOwnerUI();
   return true;
@@ -8014,7 +8017,7 @@ function renderSheet() {
   }
   if (U.picker) {
     const pickerNotes=NOTES(),pickerUnread=new Set(unreadSongs(pickerNotes).map(so=>so.id));
-    const gfil = liveGroups().length > 1 || !!U.showFilter || (!VIEW() && liveGroups().some(privateDeliveryGroup)) ? `<div class="chips" style="margin-bottom:8px">
+    const gfil = !VIEW() && (liveGroups().length > 1 || !!U.showFilter || liveGroups().some(privateDeliveryGroup)) ? `<div class="chips" style="margin-bottom:8px">
         <button class="chip sm" data-act="showfilter" data-id="" style="${!U.showFilter ? "background:var(--accent);color:#0A0A0A" : ""}">全公演を表示</button>
         ${liveGroups().map((g) => `<button class="chip sm" data-act="showfilter" data-id="${g.id}"
           style="${U.showFilter === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
@@ -8180,7 +8183,7 @@ function memberPerformanceVersion(id = S.showId) {
 }
 function normalizeMemberPerformanceSelection() {
   if (!VIEW()) return false;
-  const current = memberPerformanceVersion();
+  const current = memberPerformanceVersion() || (!U.allShows && latestPerformance(S.groupId));
   if (!current || current.id === S.showId) return false;
   S.showId = current.id; U.songIdx = 0;
   return true;
@@ -15426,7 +15429,8 @@ function hasPending() {
 setInterval(() => {
   if (document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
-  if (renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || U.picker) {
+  const memberPicker = U.picker && S.src && typeof VIEW === "function" && VIEW();
+  if (renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || (U.picker && !memberPicker)) {
     if (typeof RecoveryDelivery !== "undefined") void RecoveryDelivery.reconcilePending?.({receiptsOnly:true});
     return;
   }
@@ -16363,13 +16367,14 @@ async function restoreBackupFile(file) {
 const srcUrl = () => latestRaw(S.src) || "./setlist.json";
 
 let syncErr = "", syncAt = 0, syncBackoff = 0, justUpdated = 0, askedKey = false;
-async function fetchSetlist() {
+let memberReadSequence = 0, acceptedMemberRead = 0;
+async function fetchSetlist(request = ++memberReadSequence) {
   if(typeof memberReaderActive==='function' && memberReaderActive()){
     if (!VIEW() || !S.src || S.src !== S.linkSrc) return null;
   } else if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return null;
   const u = srcUrl();
   const state = S, key = S.key;
-  const current = () => S === state && srcUrl() === u && S.key === key;
+  const current = () => request >= acceptedMemberRead && S === state && srcUrl() === u && S.key === key;
   if (!u) { syncErr = "つなぎ先がありません。接続リンクを開き直してください。"; return null; }
   const url = u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
   try {
@@ -16392,6 +16397,7 @@ async function fetchSetlist() {
     }
     if (!current()) return null;
     if (!(d && Array.isArray(d.songs))) { syncErr = "配信の中身が空です。配信元で「今すぐ送信」を押してもらってください。"; return null; }
+    if (d.songs.length) acceptedMemberRead = request;
     syncErr = ""; syncAt = Date.now(); S.syncAt = syncAt; syncBackoff = 0;
     return d;
   } catch (e) {
@@ -16421,6 +16427,8 @@ function applySetlist(d) {
   S.recMode = false;
   const initialSource = !S.songs.length || !!(d.groupName && S.srcGroup && d.groupName !== S.srcGroup);
   const currentSelection = S.showId;
+  const catalog = !initialSource && (U.view === "setup" || U.view === "live" && U.picker)
+    ? {view:U.view, picker:U.picker, song:U.picker ? song() : null, index:U.songIdx} : null;
   const summaryContext = VIEW() && ["summary","absent"].includes(U.view) && S.songs.length
     && (!d.groupName || !S.srcGroup || d.groupName === S.srcGroup)
     ? {view:U.view, showId:S.showId, memberName:(member(U.sumOpen) || {}).name} : null;
@@ -16465,78 +16473,101 @@ function applySetlist(d) {
   if (S.src) S.src = latestRaw(S.src);
   if (d.groupName) { const g = group(); if (g && g.id) g.name = d.groupName; S.srcGroup = d.groupName; }
 
-  const mine = d.authorId && d.authorId === S.deviceId;
-  if (!mine && !S.groups.some((g) => g.gistId)) S.viewer = true;
+  // VIEW() limits this receive operation to a member or an explicit preview.
+  // 受け取り側は、届いた内容だけにする。公演も届いたものに置き換える。
+  S.pubNotes = (d.notes || []).map((n) => {
+    const so = S.songs[n.songIdx];
+    if (!so) return null;
+    const ids = (n.memberNames || []).map((nm) => addMember(nm).id);
+    return Object.assign({}, n, { id: "p" + uid(), songId: so.id, memberIds: ids, ro: true });
+  }).filter(Boolean);
 
-  if (mine) {
-    S.pubNotes = [];
-  } else {
-    // 受け取り側は、届いた内容だけにする。公演も届いたものに置き換える。
-    S.pubNotes = (d.notes || []).map((n) => {
-      const so = S.songs[n.songIdx];
-      if (!so) return null;
-      const ids = (n.memberNames || []).map((nm) => addMember(nm).id);
-      return Object.assign({}, n, { id: "p" + uid(), songId: so.id, memberIds: ids, ro: true });
-    }).filter(Boolean);
+  S.memos = {};
+  (d.memos || []).forEach((m) => {
+    const so = S.songs[m.songIdx];
+    if (so) S.memos[(m.showId || so.showId) + "|" + so.id] = m.text;
+  });
 
-    S.memos = {};
-    (d.memos || []).forEach((m) => {
-      const so = S.songs[m.songIdx];
-      if (so) S.memos[(m.showId || so.showId) + "|" + so.id] = m.text;
-    });
-
-    if (Array.isArray(d.shows)) {
-      S.shows = d.shows.map((x) => Object.assign({}, x, {
-        absent: (x.absent || []).map((nm) => addMember(nm).id),
-      }));
-    }
-    S.assignmentEdits = {};
-    S.gsubs = {};
-    (d.gsubs || []).forEach((x) => {
-      const so = S.songs[x.songIdx];
-      if (!so) return;
-      const k = x.showId + "|" + so.id;
-      S.gsubs[k] = S.gsubs[k] || {};
-      S.gsubs[k][x.block] = (x.names || []).map((nm) => addMember(nm).id);
-      if(x.confirmed === true)recordAssignmentChange(so,"blocks",x.block,S.gsubs[k][x.block],x.all === true);
-    });
-    S.subs = {};
-    (d.subs || []).forEach((x) => {
-      const so = S.songs[x.songIdx];
-      if (!so) return;
-      const k = x.showId + "|" + so.id;
-      S.subs[k] = S.subs[k] || {};
-      S.subs[k][x.lineIdx] = (x.names || []).map((nm) => addMember(nm).id);
-      if(x.confirmed === true)recordAssignmentChange(so,"lines",x.lineIdx,S.subs[k][x.lineIdx],x.all === true);
-    });
-    // 曲も記録も無い公演は、そのグループに関係が無いので残さない
-    S.shows = S.shows.filter((sw) =>
-      S.songs.some((x) => x.showId === sw.id) || NOTES().some((n) => n.showId === sw.id));
-    if (!S.shows.length) {
-      const nid = uid();
-      S.shows = [{ id: nid, name: todayLabel(), ts: Date.now() }];
-    }
-    S.memberSourceFocusShow = S.shows.some(sw => sw.id === d.focusShow) ? d.focusShow : "";
-    const newest = latestPerformance(S.groupId);
-    const focus = newest ? newest.id : d.focusShow && S.shows.some((x) => x.id === d.focusShow)
-      ? d.focusShow
-      : ((showsNewestFirst().filter((x) => !x.hidden)[0] || {}).id || "");
-    const keepShow = !initialSource && U.memberShowChosen && S.shows.some(sw => sw.id === currentSelection);
-    if (keepShow) S.showId = summaryContext ? summaryContext.showId : currentSelection;
-    else if (focus) S.showId = focus;
-    normalizeMemberPerformanceSelection();
-    // メンバー別の確認中は、公演と開いている人を更新後も保持する。
-    U.view = summaryContext ? summaryContext.view === "absent" && memberCanReviewAssignments(S.showId) ? "absent" : "summary" : "live";
-    if (summaryContext) U.sumOpen = (S.members.find(m => m.name === summaryContext.memberName) || {}).id || "";
-    else U.sumOpen = "";
-    U.menu = null;
-    U.sheet = null;
-    U.overview = false;
-    U.picker = false;
+  if (Array.isArray(d.shows)) {
+    S.shows = d.shows.map((x) => Object.assign({}, x, {
+      absent: (x.absent || []).map((nm) => addMember(nm).id),
+    }));
   }
+  S.assignmentEdits = {};
+  S.gsubs = {};
+  (d.gsubs || []).forEach((x) => {
+    const so = S.songs[x.songIdx];
+    if (!so) return;
+    const k = x.showId + "|" + so.id;
+    S.gsubs[k] = S.gsubs[k] || {};
+    S.gsubs[k][x.block] = (x.names || []).map((nm) => addMember(nm).id);
+    if(x.confirmed === true)recordAssignmentChange(so,"blocks",x.block,S.gsubs[k][x.block],x.all === true);
+  });
+  S.subs = {};
+  (d.subs || []).forEach((x) => {
+    const so = S.songs[x.songIdx];
+    if (!so) return;
+    const k = x.showId + "|" + so.id;
+    S.subs[k] = S.subs[k] || {};
+    S.subs[k][x.lineIdx] = (x.names || []).map((nm) => addMember(nm).id);
+    if(x.confirmed === true)recordAssignmentChange(so,"lines",x.lineIdx,S.subs[k][x.lineIdx],x.all === true);
+  });
+  // 曲も記録も無い公演は、そのグループに関係が無いので残さない
+  S.shows = S.shows.filter((sw) =>
+    S.songs.some((x) => x.showId === sw.id) || NOTES().some((n) => n.showId === sw.id));
+  if (!S.shows.length) {
+    const nid = uid();
+    S.shows = [{ id: nid, name: todayLabel(), ts: Date.now() }];
+  }
+  S.memberSourceFocusShow = S.shows.some(sw => sw.id === d.focusShow) ? d.focusShow : "";
+  const newest = latestPerformance(S.groupId);
+  const focus = newest ? newest.id : d.focusShow && S.shows.some((x) => x.id === d.focusShow)
+    ? d.focusShow
+    : ((showsNewestFirst().filter((x) => !x.hidden)[0] || {}).id || "");
+  const keepShow = !initialSource && (U.memberShowChosen || catalog) && S.shows.some(sw => sw.id === currentSelection);
+  if (keepShow) S.showId = summaryContext ? summaryContext.showId : currentSelection;
+  else if (focus) S.showId = focus;
+  normalizeMemberPerformanceSelection();
+  // メンバー別の確認中は、公演と開いている人を更新後も保持する。
+  U.view = catalog ? catalog.view : summaryContext ? summaryContext.view === "absent" && memberCanReviewAssignments(S.showId) ? "absent" : "summary" : "live";
+  if (summaryContext) U.sumOpen = (S.members.find(m => m.name === summaryContext.memberName) || {}).id || "";
+  else U.sumOpen = "";
+  U.menu = null;
+  U.sheet = null;
+  U.overview = false;
+  U.picker = catalog ? catalog.picker : false;
   U.songIdx = 0;
-  if (!U.summaryReturn) restoreViewSelection(S.showId, initialSource || VIEW() && !U.memberShowChosen);
+  if (catalog?.song && catalog.song.showId === S.showId) {
+    const rows = SONGS();
+    const sameSong = row => row && row.title === catalog.song.title && row.take === catalog.song.take;
+    U.songIdx = sameSong(rows[catalog.index]) ? catalog.index : Math.max(0, rows.findIndex(sameSong));
+  } else if (!catalog && !U.summaryReturn) {
+    restoreViewSelection(S.showId, initialSource || VIEW() && !U.memberShowChosen);
+  }
   save(); render();
+}
+
+// A saved version can outlive part of its local catalog. Compare the fields
+// that identify and route a published concert without rebuilding its lyrics.
+function receivedCatalogMatches(d) {
+  if (d.songs.length !== S.songs.length) return false;
+  const showIds = new Set();
+  for (let i = 0; i < d.songs.length; i++) {
+    const row = d.songs[i], saved = S.songs[i];
+    const entry = Array.isArray(d.lib) ? d.lib[row.libIdx] : row;
+    if (!saved || saved.groupId !== S.groupId || row.showId && saved.showId !== row.showId ||
+        saved.title !== (entry?.title || "無題") || (saved.take || 1) !== (row.take || 1)) return false;
+    if (row.showId) showIds.add(row.showId);
+  }
+  if (!Array.isArray(d.shows) || !showIds.size) return true;
+  const byId = new Map(S.shows.map(show => [show.id, show]));
+  const same = d.shows.every(show => {
+    if (!showIds.has(show.id)) return true;
+    const saved = byId.get(show.id);
+    return saved && ["name","folder","date","day","ts"].every(key => (saved[key] ?? "") === (show[key] ?? "")) &&
+      !!saved.hidden === !!show.hidden;
+  });
+  return same && (S.memberSourceFocusShow || "") === (showIds.has(d.focusShow) ? d.focusShow : "");
 }
 
 async function syncSetlist(manual) {
@@ -16546,9 +16577,9 @@ async function syncSetlist(manual) {
   if (!recordingInboxRelease) return false;
   try {
   if (!VIEW()) return;
-  const state = S, source = srcUrl(), key = S.key;
-  const d = await fetchSetlist();
-  if (S !== state || srcUrl() !== source || S.key !== key) return false;
+  const state = S, source = srcUrl(), key = S.key, request = ++memberReadSequence;
+  const d = await fetchSetlist(request);
+  if (request < acceptedMemberRead || S !== state || srcUrl() !== source || S.key !== key) return false;
   const transition = memberLinkTransition && memberLinkTransition.src === source;
   if (transition && (!d || typeof d === "string" || !d.songs?.length)) {
     memberLinkTransition.error = syncErr || "まだ受信できていません。もう一度読み込んでください。";
@@ -16572,16 +16603,17 @@ async function syncSetlist(manual) {
     if (manual || !S.songs.length || transition) render(true);
     return;
   }
-  if (d.authorId && d.authorId === S.deviceId) {
-    if (manual) alert("この端末が配信元です。手元の内容が最新です。");
-    return;
-  }
   if (transition) {
     resetForNewSource();
     memberLinkTransition = null;
   }
-  const receivedGroup = group();
-  if (receivedGroup && !receivedGroup.gistId) receivedGroup.src = source;
+  const selectedGroup = group();
+  const receivedGroup = selectedGroup.src && latestRaw(selectedGroup.src) === source ? selectedGroup :
+    S.groups.find(g => g.src && latestRaw(g.src) === source) || selectedGroup;
+  if (receivedGroup.id && !receivedGroup.gistId) {
+    S.groupId = receivedGroup.id;
+    receivedGroup.src = source;
+  }
   if (!S.songs.length) {
     applySetlist(d);
     if (reader && transition) { U.view = "summary"; U.mode = "member"; render(true); }
@@ -16592,7 +16624,7 @@ async function syncSetlist(manual) {
     resetForNewSource(); applySetlist(d); return;
   }
   // 受け取り側では確認を出さず、そのまま最新に入れ替える
-  if (manual || (d.version && d.version !== S.setlistVer)) applySetlist(d);
+  if (manual || (d.version && d.version !== S.setlistVer) || !receivedCatalogMatches(d)) applySetlist(d);
   } finally { recordingInboxRelease(); }
 }
 
@@ -16713,7 +16745,7 @@ async function startPreview(src, key) {
   }
   S.groups = [{ id: uid(), name: d.groupName || "", gistId: "", src, key: key || "" }];
   S.groupId = S.groups[0].id;
-  // 端末IDを変えておく。同じままだと「自分が書いたもの」と見なして記録が取り込まれない。
+  // プレビュー用の端末IDを、保存済みの本人用IDから分ける。
   S.deviceId = "preview-" + uid();
   S.songs = []; S.notes = []; S.pubNotes = []; S.memos = {}; S.shows = []; S.members = [];
   S.subs = {}; S.subsMan = {}; S.gsubs = {}; S.draws = {}; S.recs = {};
