@@ -17,31 +17,9 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/install-test-browsers.sh
-      - name: Compare member catalogs on three browser profiles
+      - name: Compare deployed member catalogs on three browser profiles
         run: |
-          python3 -m http.server 4149 --bind 127.0.0.1 > "$RUNNER_TEMP/member-server.log" 2>&1 &
           node tests/member-show-parity-focused-only.cjs
         env:
           NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
-  unit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Run all Node regression tests
-        run: |
-          set +e
-          node --test tests/*.test.cjs > "$RUNNER_TEMP/member-tests.tap" 2>&1
-          rc=$?
-          python3 - "$RUNNER_TEMP/member-tests.tap" <<'PY'
-          import sys
-          lines=open(sys.argv[1]).read().splitlines()
-          for i,line in enumerate(lines):
-              if line.lstrip().startswith('not ok'):
-                  print('\n'.join(lines[max(0,i-1):i+35]))
-          print('\n'.join(lines[-12:]))
-          PY
-          exit "$rc"

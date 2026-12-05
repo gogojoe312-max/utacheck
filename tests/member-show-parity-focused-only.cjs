@@ -3,7 +3,16 @@ const {checkMemberShowParity}=require('./member-show-parity-browser-helper.cjs')
 const assert=require('node:assert/strict'),pw=require('playwright');
 (async()=>{
   const engine=process.env.BROWSER_ENGINE, browser=await pw[engine].launch({headless:true});
-  const url=process.env.QA_BASE_URL||'http://127.0.0.1:4149/';
+  const url='https://gogojoe312-max.github.io/utacheck/';
+  const fs=require('node:fs');
+  const expected=fs.readFileSync('index.html','utf8').match(/app\.js\?v=([\d.]+)/)[1];
+  let deployed;
+  for(let attempt=0;attempt<30 && deployed!==expected;attempt++){
+    const response=await fetch(url+'?member-browser-check='+Date.now());
+    if(response.ok)deployed=(await response.text()).match(/app\.js\?v=([\d.]+)/)?.[1];
+    if(deployed!==expected)await new Promise(resolve=>setTimeout(resolve,4000));
+  }
+  assert.equal(deployed,expected);console.log('Public app',deployed);
   try{
 
     // Emit only synthetic fixture selections to make a failed browser run actionable.
@@ -23,6 +32,7 @@ const assert=require('node:assert/strict'),pw=require('playwright');
             lyricLines:document.querySelectorAll('[data-lyric-line]').length,
           })).catch(()=>null);
           console.log('Browser profile',JSON.stringify(state));
+          if(state?.version)assert.equal(state.version,expected);
         }
         return close();
       };
