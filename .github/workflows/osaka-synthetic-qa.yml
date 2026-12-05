@@ -1,0 +1,24 @@
+name: Osaka selected-song browser check
+on:
+  push:
+    branches: ['qa/osaka-member-focus-20261205']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [webkit, chromium]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-test-browsers.sh
+      - name: Check synthetic owner and member links
+        run: node tests/osaka-focused-only.cjs
+        env:
+          NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
+          BROWSER_ENGINE: ${{ matrix.engine }}
