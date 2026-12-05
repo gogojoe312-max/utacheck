@@ -7,7 +7,7 @@ function fixture(){const S={groups:[{id:'empty',name:'グループ1'},{id:'archi
  songs:[{id:'original',showId:'archiveShow',groupId:'archive',recoveredFromOriginalExcel:true,lines:[{t:'保持する歌詞'}]},{id:'song',showId:'show',groupId:'live',lines:[]}],
  rsongs:[{id:'rec-song',groupId:'rec',lines:[{t:'REC歌詞'}]}],notes:[{id:'note',songId:'song',showId:'show',memo:'保持'}],plan:{slots:[{id:'slot',songId:'rec-song'}]},folders:{},staffMemos:{'show|song':'PRIVATE'},ghToken:''};
  const c=require('./inbox-test-context.cjs')({S,U:{showFilter:''},VIEW:()=>false,showsNewestFirst:()=>S.shows,rememberViewSelection(){},render(){},renderSheet(){}});
- for(const name of ['autoShowGroupId','recoveryMaterialShow','liveGroups','showDeliveryGroupId','editableLiveDeliverySong','songDeliveryGroupId','showHasPublishedSongOverride','showGroupIds','showsFor','setShowFilter','showDeliveryLabel'])vm.runInContext(read(name),c);
+ for(const name of ['autoShowGroupId','recoveryMaterialShow','liveGroups','showDeliveryGroupId','editableLiveDeliverySong','songDeliveryGroupId','showHasPublishedSongOverride','showGroupIds','memberAvailableShows','memberPerformanceGroups','summaryShows','showsFor','setShowFilter','showDeliveryLabel'])vm.runInContext(read(name),c);
  return c;
 }
 test('live groups omit REC-only, recovery-only and unused migration defaults without mutating data',()=>{const c=fixture(),raw=JSON.stringify(c.S);assert.deepEqual(Array.from(c.liveGroups(),g=>g.id),['live']);assert.equal(JSON.stringify(c.S),raw);});
@@ -31,7 +31,12 @@ test('import provenance keeps a REC group out of LIVE after its song was moved o
  assert(c.liveGroups().some(g=>g.id==='rec'),'Genuine LIVE material remains accessible');
 });
 test('connected or deliberately named empty groups remain available',()=>{const c=fixture();c.S.groups[0].gistId='synthetic-existing';c.S.groups.push({id:'new',name:'新規グループ'});assert(c.liveGroups().some(g=>g.id==='empty'));assert(c.liveGroups().some(g=>g.id==='new'));});
-test('viewer cannot access archive even by stale filter or direct action',()=>{const c=fixture();c.VIEW=()=>true;c.setShowFilter('__archive__');assert.equal(c.U.showFilter,'');c.U.showFilter='__archive__';assert.equal(c.showsFor().length,0);});
+test('viewer cannot access archive even by stale filter or direct action',()=>{
+ const c=fixture();c.VIEW=()=>true;c.S.groupId='live';
+ c.setShowFilter('__archive__');assert.equal(c.U.showFilter,'');
+ c.U.showFilter='__archive__';
+ assert.deepEqual(Array.from(c.showsFor(),sw=>sw.id),['show']);
+});
 test('old REC-only filter resolves to normal live list rather than empty content',()=>{const c=fixture();c.U.showFilter='rec';assert.deepEqual(Array.from(c.showsFor(),s=>s.id),['show']);});
 test('recovery pending is explicit without clearing opt-out or restoring connectivity',()=>{const c=fixture(),raw=JSON.stringify(c.S);assert.equal(c.showDeliveryLabel(c.S.shows[1]),'復旧済み・配信再接続待ち');assert.equal(c.showDeliveryLabel(c.S.shows[0]),'配信しない');assert.equal(JSON.stringify(c.S),raw);});
 
