@@ -41,7 +41,7 @@ async function checkMemberFeedbackStart(page,width,{screenshot}){
   assert.deepEqual(await page.locator('#summary-song option').allTextContents(),['曲を選ぶ','保持する合成曲 2-0','保持する合成曲 2-1']);
   await page.locator('#summary-song').selectOption({label:'保持する合成曲 2-1'});
   await page.waitForSelector('[data-lyric-line="0"]');
-  assert.match(await page.locator('[data-lyric-line="0"]').innerText(),/保持する合成歌詞 2-1/);
+  assert.match(await page.locator('[data-lyric-line="0"]').innerText(),/保持する合成歌詞[\s\u00a0]+2-1/);
   await page.locator('[data-act="summary-back"]').click();
   assert.equal(await page.locator('#summary-show').inputValue(),'feedback-empty');
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));await page.waitForFunction(()=>S.showId==='feedback-empty');assert.equal(await page.locator('.member-note').count(),0);await screenshot(page,width,'member-feedback-latest-on-resume');

@@ -1,4 +1,4 @@
-name: Osaka selected-song browser check
+name: Protected member startup check
 on:
   push:
     branches: ['qa/osaka-member-focus-20261205']
@@ -17,8 +17,23 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/install-test-browsers.sh
-      - name: Check synthetic owner and member links
-        run: node tests/osaka-focused-only.cjs
+      - name: Open member links with failing owner storage
+        run: node tests/member-protected-focused-only.cjs
         env:
           NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify existing Node regressions
+        run: |
+          node --test tests/*.test.cjs > "$RUNNER_TEMP/unit.tap" || {
+            sed -n '/^not ok /,/^  \.\.\./p' "$RUNNER_TEMP/unit.tap"
+            tail -n 10 "$RUNNER_TEMP/unit.tap"
+            exit 1
+          }
+          tail -n 10 "$RUNNER_TEMP/unit.tap"
