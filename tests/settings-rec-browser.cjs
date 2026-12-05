@@ -30,6 +30,7 @@ const {checkLyricBreaks}=require('./lyric-break-browser-helper.cjs');
 const {checkLyricSize}=require('./lyric-size-browser-helper.cjs');
 const {checkMemberStartDay}=require('./member-start-day-browser-helper.cjs');
 const {checkMemberFeedbackStart}=require('./member-feedback-start-browser-helper.cjs');
+const {checkBlockedMemberDelivery}=require('./blocked-member-delivery-browser-helper.cjs');
 const {checkSongDeliveryChoice}=require('./song-delivery-choice-browser-helper.cjs');
 const {checkNoteNavigationDelivery}=require('./note-navigation-delivery-browser-helper.cjs');
 const {checkMemberLinkSwitch}=require('./member-link-switch-browser-helper.cjs');
@@ -214,13 +215,14 @@ async function readableTitles(page,rec){
    contexts.add(allHeadingContext);await allHeadingContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
    const allHeadingPage=await allHeadingContext.newPage();allHeadingPage.on('pageerror',e=>errors.push(e.stack||e.message));await allHeadingPage.goto(origin);await allHeadingPage.waitForFunction(()=>normalStartupInitialized);
    const allHeadingResult=await checkAbsenceAllHeadings(allHeadingPage,width,{screenshot});const largePickerResult=await checkMemberLargePicker(allHeadingPage,width,{screenshot});const publicationStatusResult=await checkPublicationStatus(allHeadingPage,width,{screenshot});const freeRecordingResult=await checkUnscheduledRecording(allHeadingPage);
-   const songDeliveryResult=await checkSongDeliveryChoice(allHeadingPage,width,{browser,screenshot});await allHeadingContext.close();contexts.delete(allHeadingContext);
+   const songDeliveryResult=await checkSongDeliveryChoice(allHeadingPage,width,{browser,screenshot});
+   const blockedMemberDelivery=await checkBlockedMemberDelivery(allHeadingPage,width,{browser});await allHeadingContext.close();contexts.delete(allHeadingContext);
    const audioContext=engine==='webkit'
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-audio-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
    contexts.add(audioContext);await audioContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
    const passiveAudioResult=await checkPassiveAudio(audioContext,origin,width,{screenshot});await audioContext.close();contexts.delete(audioContext);
-   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...memberLinkSwitchResult,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
+   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...memberLinkSwitchResult,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,...blockedMemberDelivery,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
   }
   assert.deepEqual(errors,[]);assert.equal(blocked.filter(x=>x.method!=='GET').length,0);
   const report={passed:true,engine,results,errors,blocked,externalRequestsAllowed:0,syntheticDataOnly:true};

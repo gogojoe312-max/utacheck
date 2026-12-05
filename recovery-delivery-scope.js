@@ -359,63 +359,78 @@
     return scope;
   }
   const privateGroup=g=>!!g&&(!!g.nopub||String(g.name||'').normalize('NFKC').replace(/\s/g,'')==='配信しない');
-  const nativeMixed=show=>show.deliveryMode==='song'&&!excluded(show)&&!show.recoveredSourceShowId&&!show.recoverySource;
-  // Include an empty set as well so a later move can withdraw the last song.
-  function mixedRoutes(state,gid){
-    const result=new Map(),group=new Map(state.groups.map(g=>[g.id,g]));
-    for(const show of state.shows)if(nativeMixed(show))result.set(show.id,{show,songs:new Set()});
-    if(!result.size||!group.has(gid)||privateGroup(group.get(gid)))return result;
+  function nativeRoutes(state,gid){
+    const groups=new Map(state.groups.map(group=>[group.id,group]));
+    const target=groups.get(gid),routes=new Map(),byShow=new Map();
     for(const song of state.songs){
-      const entry=result.get(song.showId);
-      if(!entry || excluded(song)||song.nopub||song.recoveredFromOriginalExcel||song.deliveryGroupId==='')continue;
-      const show=entry.show;
-      const marked=song.memberDeliveryOverride===true&&song.deliveryGroupId===gid&&song.groupId===gid;
-      if(!marked&&(show.nopub||[show.groupId,show.deliveryGroupId,song.groupId,song.deliveryGroupId].some(id=>privateGroup(group.get(id)))))continue;
-      if((group.has(song.deliveryGroupId)?song.deliveryGroupId:song.groupId)===gid)entry.songs.add(song.id);
+      if(!byShow.has(song.showId))byShow.set(song.showId,[]);
+      byShow.get(song.showId).push(song);
     }
-    return result;
+    for(const show of state.shows){
+      if(excluded(show)||show.recoverySource||show.recoveredSourceShowId)continue;
+      const songs=new Set(),rows=byShow.get(show.id)||[];
+      routes.set(show.id,songs);
+      if(!target||privateGroup(target))continue;
+      const mixed=show.deliveryMode==='song';
+      if(!mixed&&show.deliveryMode&&show.deliveryMode!=='show')continue;
+      const privateParent=show.nopub||[show.groupId,show.deliveryGroupId].some(id=>privateGroup(groups.get(id)));
+      if(!mixed){
+        if(privateParent)continue;
+        const explicit=show.deliveryGroupId||show.groupId;
+        if(explicit){if(explicit!==gid)continue;}
+        else{
+          // A title alone cannot prove ownership. An unbound legacy show
+          // needs one consistent, known song group across all its rows.
+          if(!rows.length||rows.some(song=>song.groupId!==gid))continue;
+          const norm=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/[\s・･_—–-]/g,'');
+          const title=norm(show.name+' '+(show.folder||''));
+          const named=state.groups.filter(group=>{
+            if(group.nopub||!group.name)return false;
+            const full=norm(group.name),short=(group.name.match(/^[A-Za-z]{4,}\b/)||[])[0];
+            return full.length>1&&(title.includes(full)||short&&title.includes(norm(short)));
+          });
+          if(named.length===1&&named[0].id!==gid)continue;
+        }
+      }
+      for(const song of rows){
+        if(excluded(song)||song.nopub||song.recoveredFromOriginalExcel||song.deliveryGroupId==='')continue;
+        const privateSong=[song.groupId,song.deliveryGroupId].some(id=>privateGroup(groups.get(id)));
+        if(mixed){
+          const marked=!target.recordingOnly&&song.memberDeliveryOverride===true&&song.deliveryGroupId===gid&&song.groupId===gid;
+          if(!marked&&(privateParent||privateSong))continue;
+          if((groups.has(song.deliveryGroupId)?song.deliveryGroupId:song.groupId)!==gid)continue;
+        }else if(privateSong)continue;
+        songs.add(song.id);
+      }
+    }
+    return routes;
   }
-  // Wire song indexes have no editor ID. The serializer supplies its source ID
-  // list separately so duplicate titles/lyrics cannot authorize a private sibling.
+  function nativeSongFilter(state,gid){
+    const routes=nativeRoutes(state,gid);
+    const restored=new Set(state.shows.filter(show=>show.recoveredSourceShowId&&!excluded(show)).map(show=>show.id));
+    return song=>restored.has(song.showId)||routes.get(song.showId)?.has(song.id)===true;
+  }
+  // Wire rows lack editor IDs. Check the serializer's separate ID list so a
+  // duplicate title cannot authorize a private sibling.
   function checkMixedRows(state,gid,payload,routedIds){
-    const routes=mixedRoutes(state,gid);
-    if(!routes.size)return;
+    const routes=nativeRoutes(state,gid);
     for(const [index,row] of payload.songs.entries()){
-      const entry=routes.get(row.showId);
-      if(entry&&!entry.songs.delete(routedIds[index]))fail('mixed-song-route-mismatch');
+      const songs=routes.get(row.showId);
+      if(songs&&!songs.delete(routedIds[index]))fail('mixed-song-route-mismatch');
     }
-    for(const entry of routes.values())if(entry.songs.size)fail('mixed-song-route-mismatch');
+    for(const songs of routes.values())if(songs.size)fail('mixed-song-route-mismatch');
   }
-  // Normal owner-created performances may extend an already bound group's payload.
-  // Existing recovered identities, destinations and held remote content stay fixed.
   function implementationExtend(state,target){
     const next=copy(state,'state'),scope=validatedScope(target);
     bytes(next,MAX_STATE_BYTES);
-    const claimed=new Set(),groups=index(next.groups,claimed),shows=index(next.shows,claimed),songs=index(next.songs,claimed);
+    const claimed=new Set(),groups=index(next.groups,claimed);
+    index(next.shows,claimed);index(next.songs,claimed);
     const group=groups.get(scope.groupId);
-    if(!group||group.nopub||group.name!==scope.groupName||group.gistId!==scope.gistId||group.src!==scope.src)fail('existing-destination-conflict');
-    const existing=new Set(scope.showIds),byShow=new Map();
-    for(const song of songs.values()){if(!byShow.has(song.showId))byShow.set(song.showId,[]);byShow.get(song.showId).push(song);}
-    const mixed=mixedRoutes(next,scope.groupId);
-    for(const show of shows.values()){
-      if(mixed.has(show.id)){
-        if(mixed.get(show.id).songs.size&&!existing.has(show.id)){scope.showIds.push(show.id);scope.sourceShowIds.push(show.id);existing.add(show.id);}
-        continue;
-      }
-      if(existing.has(show.id)||excluded(show)||show.nopub||show.recoveredSourceShowId||show.recoverySource||show.groupId!==scope.groupId)continue;
-      if(show.deliveryMode&&show.deliveryMode!=='show')continue;
-      if(own(show,'deliveryGroupId')&&show.deliveryGroupId!=null&&show.deliveryGroupId!==scope.groupId)continue;
-      const rows=byShow.get(show.id)||[];
-      if(!rows.length)continue;
-      for(const song of rows){
-        if(excluded(song)||song.recoveredFromOriginalExcel)fail('song-not-public');
-        if(song.deliveryMode&&song.deliveryMode!=='show')fail('song-delivery-conflict');
-        if(own(song,'deliveryGroupId')&&song.deliveryGroupId!=null&&song.deliveryGroupId!==scope.groupId)fail('song-delivery-conflict');
-        if(song.groupId&&(!groups.has(song.groupId)||groups.get(song.groupId).nopub))fail('song-group-unresolved');
-      }
-      scope.showIds.push(show.id);scope.sourceShowIds.push(show.id);existing.add(show.id);
+    if(!group||privateGroup(group)||group.name!==scope.groupName||group.gistId!==scope.gistId||group.src!==scope.src)fail('existing-destination-conflict');
+    const existing=new Set(scope.showIds);
+    for(const [id,songs] of nativeRoutes(next,scope.groupId))if(songs.size&&!existing.has(id)){
+      scope.showIds.push(id);scope.sourceShowIds.push(id);
     }
-    // Revalidate uniqueness and bounds; no credential or settings changes occur.
     return validatedScope(scope);
   }
   // This is a shape/scope check, not an authenticity or freshness check.
@@ -723,7 +738,7 @@
       equivalentRemoteShowIds:[...equivalentIds]};
   }
   function guarded(fn,args){try{return fn(...args);}catch(error){if(failures.has(error))throw error;fail('unsafe-data');}}
-  const api=Object.freeze({checkMixedRows:(...args)=>guarded(checkMixedRows,args),mergeOwnerPublication:(target,remote,local,previousMixed)=>guarded(implementationMerge,[target,remote,local,undefined,true,previousMixed]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
+  const api=Object.freeze({nativeSongFilter:(...args)=>guarded(nativeSongFilter,args),checkMixedRows:(...args)=>guarded(checkMixedRows,args),mergeOwnerPublication:(target,remote,local,previousMixed)=>guarded(implementationMerge,[target,remote,local,undefined,true,previousMixed]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   root.RecoveryDeliveryScope=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

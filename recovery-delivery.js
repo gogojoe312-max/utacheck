@@ -35,6 +35,7 @@
       'unsafe-data':'保存データまたは接続ファイルの形式を安全に確認できません。送信・設定変更はしていません。',
       'unsafe-key':'接続ファイルに安全に扱えない項目があるため停止しました。送信・設定変更はしていません。',
       'target':'接続ファイルと元の配信先が一致しません。別の配信先には送信していません。',
+      'transient':'通信を確認できません。少し待ってから再試行します。',
       'remote':'GitHubから元の配信内容を読み取れませんでした。送信・設定変更はしていません。',
       'publication-private-field':'配信データに未対応の項目があります。',
       'payload-publication-invalid':'この端末の配信データ形式を確認できません。',
@@ -289,7 +290,7 @@
     const old=S;
     try{
       S=state;
-      const routedIds=[],data=copy(publicationData(gid,undefined,true,routedIds));
+      const routedIds=[],data=copy(publicationData(gid,undefined,true,routedIds,RecoveryDeliveryScope.nativeSongFilter(state,gid)));
       RecoveryDeliveryScope.checkMixedRows(state,gid,data,routedIds);
       data.folderOrder=(data.folderOrder||[]).filter(name=>data.shows.some(sw=>sw.folder===name));
       for(const sw of data.shows)if(sw.from&&!data.shows.some(item=>item.id===sw.from))delete sw.from;
@@ -309,10 +310,20 @@
       const response=await fetch(url,{...opts,cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,
         headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});
       if(!active())fail('cancelled');
-      if(!response.ok){if(response.status===401||response.status===403)fail('auth');fail('remote');}
+      if(!response.ok){
+        const after=response.headers?.get('Retry-After'),limited=response.status===429
+          ||response.status===403&&(after||response.headers?.get('X-RateLimit-Remaining')==='0');
+        if(limited||response.status===408||response.status>=500){
+          const error=new Error('transient');error.reconnectCode='transient';
+          const reset=Number(response.headers?.get('X-RateLimit-Reset'))*1000;
+          error.waitMs=Math.max(0,Number(after)*1000||Date.parse(after)-Date.now()||0,limited?reset-Date.now():0);
+          throw error;
+        }
+        if(response.status===401||response.status===403)fail('auth');fail('remote');
+      }
       if(opts.method==='PATCH'){void response.body?.cancel?.().catch(()=>{});return '';}
       const text=await response.text();if(!active())fail('cancelled');if(new TextEncoder().encode(text).length>MAX*2)fail('remote');return text;
-    }catch(e){if(e.reconnectCode)throw e;fail(active()?'remote':'cancelled');}
+    }catch(e){if(e.reconnectCode)throw e;fail(active()?'transient':'cancelled');}
     finally{clearTimeout(timer);}
   }
   async function readTarget(target,token,active){
@@ -492,17 +503,20 @@
   async function preserveRemote(target,remote,active){
     const key='preserved:delivery-remote:v1:'+target.gistId+':'+remote.digest,old=await idbGet(key);
     if(old!==undefined&&old!==remote.raw)fail('storage');if(!active())fail('cancelled');
-    if(old===undefined)await idbPut(key,remote.raw);if(await idbGet(key)!==remote.raw||!active())fail('storage');
+    if(old===undefined)await idbPut(key,remote.raw);if(await idbGet(key)!==remote.raw)fail('storage');if(!active())fail('cancelled');
   }
+  const preflightBackoff=new WeakMap();
   async function push(gid,force){
     if(!canPublish(gid)||pushing)return false;
     const binding=currentBinding(gid),token=S.ghToken,group=S.groups.find(g=>g.id===gid),baseline=JSON.stringify(S),contentSnapshot=JSON.stringify({...S,recoveryDelivery:undefined});
+    if(!force&&Date.now()<(preflightBackoff.get(binding)?.until||0))return 'queued';
     pushing=true;activeSend=binding;
     const retry=binding.baselineRetry,priorPendingDigest=binding.pendingDigest,priorPendingKey=binding.pendingKey;
-    let attempted=false,pendingDigest='',pendingKey='',previousDigest=binding.expectedRemoteSha256,release;
+    let attempted=false,pendingDigest='',pendingKey='',previousDigest=binding.expectedRemoteSha256,priorIntent,release;
     const destination=group.gistId,source=group.src,encryptionKey=group.key;
-    const bound=()=>ready()&&!session&&currentBinding(gid)===binding&&S.ghToken===token&&S.groups.find(g=>g.id===gid)===group&&!group.nopub
+    const sameDestination=()=>currentBinding(gid)===binding&&S.ghToken===token&&S.groups.find(g=>g.id===gid)===group&&!group.nopub
       &&group.gistId===destination&&binding.gistId===destination&&group.src===source&&binding.src===source&&group.key===encryptionKey;
+    const bound=()=>ready()&&!session&&sameDestination();
     const active=()=>bound()&&JSON.stringify({...S,recoveryDelivery:undefined})===contentSnapshot;
     // After dispatch, verify the submitted bytes even if the editor continues working.
     const confirming=()=>bound()&&binding.status==='sending'&&binding.pendingDigest===pendingDigest&&binding.pendingKey===pendingKey;
@@ -525,10 +539,11 @@
       if(JSON.stringify(S)!==baseline)fail('local-changed');
       const raw=JSON.stringify(payload),digest=await backupDigest(raw);if(!active())fail('local-changed');
       previousDigest=remote.digest;
+      priorIntent={...binding};
       if(singleOwner())Object.assign(binding,{preservedShowIds:merged.preservedShowIds,heldLocalShowIds:merged.heldLocalShowIds,managedLocalShowIds:merged.managedLocalShowIds,preservedShowNames:merged.preservedShowNames});
       pendingDigest=digest;pendingKey=key;binding.expectedRemoteSha256=previousDigest;binding.status='sending';binding.pendingDigest=digest;binding.pendingKey=key;
-      await persist();if(!active())fail('cancelled');
-      attempted=true;
+      await persist(binding);if(!active())fail('cancelled');
+      preflightBackoff.delete(binding);attempted=true;
       await request('https://api.github.com/gists/'+target.gistId,token,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:{'utacheck.json':{content:raw}}})},confirming);
       const confirmed=await readTarget(target,token,confirming);if(confirmed.digest!==digest)fail('unknown');
       await preserveRemote(target,confirmed,confirming);
@@ -537,11 +552,24 @@
     }catch(e){
       if(retry)binding.baselineRetry=retry;
       if(attempted){binding.expectedRemoteSha256=previousDigest;binding.status='uncertain';binding.pendingDigest=pendingDigest;binding.pendingKey=pendingKey;try{await persist();}catch(_){};const error=new Error(message({reconnectCode:'unknown'}));error.publicationUnknown=true;throw error;}
-      if(retry && ['cancelled','local-changed'].includes(e.reconnectCode) && bound()){
-        // No PATCH was dispatched. Retain the baseline guard for the next
-        // fresh snapshot instead of spending the retry on a local edit.
-        binding.status='ready';binding.pendingDigest=priorPendingDigest;binding.pendingKey=priorPendingKey;
-        group.publishKeyPending=true;await persist(binding);throw new Error(message(e));
+      if(['transient','cancelled','local-changed'].includes(e.reconnectCode)&&sameDestination()){
+        // A failed read or a changed local snapshot cannot have published these bytes.
+        // Undo only our own undispatched journal, including any previous retry receipt.
+        if(priorIntent&&binding.status==='sending'&&binding.pendingDigest===pendingDigest&&binding.pendingKey===pendingKey){
+          for(const field of ['status','pendingDigest','pendingKey','expectedRemoteSha256','preservedShowIds','heldLocalShowIds','managedLocalShowIds','preservedShowNames']){
+            if(Object.hasOwn(priorIntent,field))binding[field]=priorIntent[field];else delete binding[field];
+          }
+        }
+        if(binding.status==='ready'){
+          if(e.reconnectCode==='transient'){
+            const delay=Math.min(60000,(preflightBackoff.get(binding)?.delay||3000)*2);
+            preflightBackoff.set(binding,{delay,until:Date.now()+Math.max(delay,e.waitMs||0)});
+          }
+          if(priorIntent||!group.publishKeyPending){
+            group.publishKeyPending=true;await persist(binding);
+          }
+          return 'queued';
+        }
       }
       if(retry){
         binding.status='uncertain';binding.pendingDigest=priorPendingDigest;binding.pendingKey=priorPendingKey;
@@ -654,17 +682,18 @@
       if(typeof renderPublishStatus==='function' && (!receiptsOnly || U.view==='live'))renderPublishStatus();
     }
   }
-  let lastPendingCheck=0;
+  const lastPendingCheck=new WeakMap();
   async function reconcilePending({receiptsOnly=false}={}){
     if(!ready()||session||pushing||publishInFlight||!S.ghToken||S.recoveryDelivery?.version!==2
-      ||REC||saving||U.busy||!receiptsOnly&&(U.sheet||U.menu||U.picker||typeof typingNow==='function'&&typingNow())
-      ||!(S.recoveryDelivery.targets||[]).some(t=>t.status==='blocked'||['sending','uncertain'].includes(t.status)&&t.pendingDigest&&t.pendingKey))return false;
-    if(Date.now()-lastPendingCheck<30000)return false;
-    lastPendingCheck=Date.now();
+      ||REC||saving||U.busy||!receiptsOnly&&(U.sheet||U.menu||U.picker||typeof typingNow==='function'&&typingNow()))return false;
     let confirmed=false;
     for(const target of S.recoveryDelivery.targets||[]){
-      if(!receiptsOnly&&target.status==='blocked'||['sending','uncertain'].includes(target.status)&&target.pendingDigest&&target.pendingKey)
-        confirmed=await reconcile({silent:true,onlyUncertain:true,includeBlocked:!receiptsOnly,groupId:target.groupId,receiptsOnly})||confirmed;
+      const receipt=['sending','uncertain'].includes(target.status)&&target.pendingDigest&&target.pendingKey;
+      if(!receipt&&(target.status!=='blocked'||receiptsOnly))continue;
+      const now=Date.now(),previous=lastPendingCheck.get(target);
+      if(previous&&previous.status===target.status&&previous.receipt===target.pendingDigest&&now-previous.at<30000)continue;
+      lastPendingCheck.set(target,{status:target.status,receipt:target.pendingDigest,at:now});
+      confirmed=await reconcile({silent:true,onlyUncertain:true,includeBlocked:!receiptsOnly,groupId:target.groupId,receiptsOnly})||confirmed;
     }
     return confirmed;
   }

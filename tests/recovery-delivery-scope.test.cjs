@@ -900,3 +900,37 @@ test('mixed recovery scopes verify exact serialized source song IDs even when tw
  fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,'GROUP',{songs:[]},[]));
  fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,'GROUP',{songs:payload.songs.concat(payload.songs)},['CHOSEN','CHOSEN']));
 });
+
+test('one private sibling cannot block feedback for the seventh song in another performance',()=>{
+ const plan=API.plan(state(),packet()),s=plan.state,target=plan.targets[0],gid=target.groupId;
+ s.groups.push({id:'PRIVATE',name:'配信しない'});
+ s.shows.push({id:'OLDER',name:'Older',groupId:gid},{id:'GP',name:'Concert GP',deliveryMode:'song',groupId:'PRIVATE',nopub:true});
+ s.songs.push({id:'OLDER_OK',showId:'OLDER',groupId:'KEEP_GROUP',deliveryGroupId:'KEEP_GROUP'},
+   {id:'OLDER_OFF',showId:'OLDER',groupId:gid,deliveryGroupId:''},{id:'OLDER_PRIVATE',showId:'OLDER',groupId:'PRIVATE'},
+   {id:'OLDER_ARCHIVE',showId:'OLDER',groupId:gid,archived:true});
+ for(let i=1;i<=16;i++)s.songs.push({id:'GP_'+i,showId:'GP',groupId:i===7?gid:'PRIVATE',deliveryGroupId:i===7?gid:'',memberDeliveryOverride:i===7});
+ const extended=API.extendForOwnedShows(s,target);
+ assert.deepEqual(extended.showIds,[...target.showIds,'OLDER','GP']);
+ assert.deepEqual(s.songs.filter(API.nativeSongFilter(s,gid)).map(song=>song.id),['SONG_ONE','SONG_TWO','OLDER_OK','GP_7']);
+ const wire=publication(true);
+ wire.shows.push({id:'OLDER',name:'Older'},{id:'GP',name:'Concert GP'});
+ wire.songs.push({showId:'OLDER',libIdx:0,take:1,fromIdx:null},{showId:'GP',libIdx:0,take:1,fromIdx:null});
+ wire.notes.push({showId:'GP',songIdx:3,lineIdx:0,memberNames:['Fixture vocalist'],tags:['good'],from:0,to:1});
+ const ids=['SONG_ONE','SONG_TWO','OLDER_OK','GP_7'];
+ API.checkMixedRows(s,gid,wire,ids);
+ const delivered=API.mergeOwnerPublication(extended,publication(),wire).payload;
+ const note=delivered.notes.find(note=>note.tags.includes('good'));
+ assert(note);assert.equal(delivered.songs[note.songIdx].showId,'GP');
+ for(const bad of ['OLDER_OFF','OLDER_PRIVATE','OLDER_ARCHIVE'])fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,gid,wire,[ids[0],ids[1],bad,ids[3]]));
+ fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,gid,wire,[...ids.slice(0,3),'GP_6']));
+});
+
+test('a native whole-show override extends only its explicit public destination',()=>{
+ const plan=API.plan(state(),packet()),s=plan.state,target=plan.targets[0],gid=target.groupId;
+ s.shows.push({id:'OVERRIDE',name:'Concert',groupId:'KEEP_GROUP',deliveryGroupId:gid},{id:'TITLE',name:'Fixture group'},{id:'CONFLICT',name:'Other Evening'});
+ s.songs.push({id:'PUBLIC',showId:'OVERRIDE',groupId:'KEEP_GROUP'},
+   {id:'WORKBOOK',showId:'OVERRIDE',groupId:gid,recoveredFromOriginalExcel:true},{id:'TITLE_ONLY',showId:'TITLE'},
+   {id:'CONFLICTING',showId:'CONFLICT',groupId:gid});
+ assert.deepEqual(API.extendForOwnedShows(s,target).showIds,[...target.showIds,'OVERRIDE']);
+ assert.deepEqual(s.songs.filter(API.nativeSongFilter(s,gid)).map(song=>song.id),['SONG_ONE','SONG_TWO','PUBLIC']);
+});

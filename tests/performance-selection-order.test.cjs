@@ -33,3 +33,11 @@ test('member optgroups retain all 22 show IDs, the selected show and the all-sho
  assert.equal((html.match(/<optgroup /g)||[]).length,2);assert.equal((html.match(/<option value="show-/g)||[]).length,22);assert(html.includes('<option value=""'));assert(html.includes('<option value="show-4" selected>'));
  for(let i=0;i<22;i++)assert.equal((html.match(new RegExp('value="show-'+i+'"','g'))||[]).length,1);assert.equal(JSON.stringify(c.S),before);
 });
+
+test('Osaka GP short year/month labels open on their actual date',()=>{
+ const c=context();
+ const ordered=vm.runInContext('performanceSelectionOrder([{id:"prior",name:"12/1"},{id:"gp",name:"2612/5 大阪GP"}]).map(show=>show.id).join(",")',c);
+ assert.equal(ordered,'gp,prior');
+ assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(performanceDateOrder({name:"２６１２／５ 大阪GP"}))',c)),{year:2026,month:12,day:5});
+ assert.equal(vm.runInContext('performanceDateOrder({name:"2602/30 GP"})',c),null);
+});
