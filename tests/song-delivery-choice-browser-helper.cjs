@@ -37,6 +37,10 @@ async function checkSongDeliveryChoice(page,width,{browser,screenshot}) {
   },{gistId,source});
   const row=i=>page.locator('.settings-song-row[data-drop="g:choice-'+i+'"]');
   const label=i=>row(i).locator('.settings-song-select .trunc');
+  const expectLabel=async(i,value)=>{
+    await label(i).filter({hasText:value}).waitFor({state:'visible'});
+    assert.match(await label(i).innerText(),new RegExp(value));
+  };
   const choose=async(i,id)=>{
     await row(i).locator('[data-act="songmenu"]').click();
     await page.locator('[data-act="m-group"]').click();
@@ -47,7 +51,7 @@ async function checkSongDeliveryChoice(page,width,{browser,screenshot}) {
   assert.deepEqual(wire.songs,[]);
   assert.equal((await label(0).innerText()).trim(),'配信しない');
   await choose(0,'rosy');
-  assert.match(await label(0).innerText(),/ロージークロニクル/);
+  await expectLabel(0,'ロージークロニクル');
   assert.match(await label(1).innerText(),/配信しない/);
   assert.match(await label(2).innerText(),/配信しない/);
   await page.waitForFunction(()=>JSON.parse(S.groups.find(g=>g.id==='rosy').lastKey).notes?.length===1);
@@ -58,7 +62,7 @@ async function checkSongDeliveryChoice(page,width,{browser,screenshot}) {
   await page.evaluate(async()=>{await saveNow();if(saveErr)throw Error('Save failed');});
   await page.reload();await page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined' && normalStartupInitialized);
   await page.locator('[data-act="go-setup"]').click();
-  assert.match(await label(0).innerText(),/ロージークロニクル/);
+  await expectLabel(0,'ロージークロニクル');
   assert.match(await label(1).innerText(),/配信しない/);
   await screenshot(page,width,'selected-song-delivery-survives-reload');
 
@@ -85,13 +89,15 @@ async function checkSongDeliveryChoice(page,width,{browser,screenshot}) {
   } finally { await member.close(); }
 
   for(const i of [0,2])await row(i).locator('[data-act="picksong"]').click();
+  assert.deepEqual(await page.evaluate(()=>U.pick.slice().sort()),['choice-0','choice-2']);
   await page.locator('[data-act="pickgroup"]').click();
   await page.locator('[data-act="m-setgroup"][data-id="rosy"]').click();
   await page.waitForFunction(()=>!U.menu);
-  assert.match(await label(2).innerText(),/ロージークロニクル/);
+  assert.equal(await page.evaluate(()=>songDeliveryGroupId(S.songs.find(so=>so.id==='choice-2'))),'rosy');
+  await expectLabel(2,'ロージークロニクル');
   assert.match(await label(1).innerText(),/配信しない/);
   await choose(0,'');
-  assert.match(await label(0).innerText(),/配信しない/);
+  await expectLabel(0,'配信しない');
   assert.deepEqual(await page.evaluate(()=>publicationData('rosy').notes.map(n=>n.memo)),['合成指摘 2']);
   assert.equal(await page.evaluate(()=>S.notes.length),3);
   return {selectedSongRouteSavedAndReceived:true,unselectedSongRemainsPrivate:true};
