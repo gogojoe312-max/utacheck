@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.95";
+const APP_VER = "16.41.58.96";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1530,8 +1530,8 @@ function performanceDateOrder(sw) {
   let match = text.match(/(?:^|[^0-9])(20[0-9]{2})[年/.-](\d{1,2})[月/.-](\d{1,2})(?:日|[^0-9]|$)/);
   let year, month, day;
   if (match) [,year,month,day] = match.map(Number);
-  else if ((match = text.match(/^(\d{2})(\d{2})(\d{2})(?!\d)/))) {
-    year = 2000 + Number(match[1]); month = Number(match[2]); day = Number(match[3]);
+  else if ((match = text.match(/^(\d{2})(\d{2})(?:[月/](\d{1,2})|(\d{2}))(?!\d)/))) {
+    year = 2000 + Number(match[1]); month = Number(match[2]); day = Number(match[3] || match[4]);
   } else if ((match = text.match(/(?:^|[^0-9])(\d{1,2})[月/](\d{1,2})(?:日|[^0-9]|$)/))) {
     // Yearless labels remain yearless; no date is manufactured from creation time.
     month = Number(match[1]); day = Number(match[2]);
@@ -1653,7 +1653,7 @@ function songDeliveryGroupId(so) {
   if (so.deliveryGroupId === "") return "";
   const sw = S.shows.find(sw => sw.id === so.showId);
   // Archived rows and recovery workbooks can coexist with live songs in older saves.
-  if (sw?.deliveryMode === "song" && (so.hidden || so.archive || so.archived || so.nopub || so.recoveredFromOriginalExcel)) return "";
+  if (so.hidden || so.archive || so.archived || so.nopub || so.recoveredFromOriginalExcel) return "";
   // Only the owner's song picker can override the private default of a mixed show.
   if (so.memberDeliveryOverride === true && sw?.deliveryMode === "song" && so.groupId === so.deliveryGroupId
       && editableLiveDeliverySong(so, sw) && S.groups.some(g => g.id === so.deliveryGroupId && !g.recordingOnly)) return so.deliveryGroupId;
@@ -8427,6 +8427,7 @@ function applyMemberNavigation() {
 }
 
 function summaryHeader() {
+  const lyricSongs = VIEW() && !U.allShows ? summarySongs() : [];
   const tab = (id, label) => `<button class="chip sm" data-act="mode" data-id="${id}"
     style="${U.mode === id ? "background:var(--accent);color:#0A0A0A" : ""}">${label}</button>`;
 
@@ -8439,6 +8440,9 @@ function summaryHeader() {
   ${memberReviewNav()}
   <div class="tabs summary-tabs">${VIEW() ? tab(U.mode === "diff" ? "member" : "diff", U.mode === "diff" ? "指摘に戻る" : "前回との差") + '<button class="chip sm" data-act="summary-lyrics">歌詞</button>' : tab("member", "メンバー別") + tab("song", "曲別") + tab("show", "公演別") + tab("diff", "前回との差")}</div>
   ${summaryShowPicker()}
+  ${lyricSongs.length ? `<label class="summary-show-picker"><span>セットリスト</span><select id="summary-song" aria-label="歌詞を開く曲">
+    <option value="">曲を選ぶ</option>${lyricSongs.map(so => `<option value="${h(so.id)}">${h(songName(so))}</option>`).join("")}
+  </select></label>` : ""}
 `;
 }
 
@@ -9034,7 +9038,7 @@ function memberPerformanceDates(sw) {
   const first = performanceDateOrder(sw);
   if (!first) return [];
   const text = String(sw.date || sw.day || sw.name || "").normalize("NFKC");
-  const match = /(?:^|[^0-9])(?:20[0-9]{2}[年/.-])?[0-9]{1,2}[月/.-][0-9]{1,2}(?:日)?(?![0-9])/.exec(text);
+  const match = /(?:^|[^0-9])(?:20[0-9]{2}[年/.-][0-9]{1,2}[月/.-][0-9]{1,2}|^\d{4}[月/]\d{1,2}|^\d{6}|[0-9]{1,2}[月/.-][0-9]{1,2})(?:日)?(?![0-9])/.exec(text);
   const tail = match ? text.slice(match.index + match[0].length) : "";
   const joined = /^(?:[.・、,]\s*[0-9]{1,2}(?:日)?(?![0-9/／月部]))+/.exec(tail)?.[0] || "";
   const days = [first.day, ...(joined.match(/[0-9]{1,2}/g) || []).map(Number)];
@@ -9095,7 +9099,7 @@ function memberAssignmentEndDay(sw, now) {
     return date.getUTCFullYear() === year && date.getUTCMonth() === month-1 && date.getUTCDate() === day ? date.getTime()/dayMs : null;
   };
   // Parse the contiguous date expression, leaving titles, show numbers and times alone.
-  const first = /(?:^|[^0-9])((?:20\d{2}[年/.-]\d{1,2}[月/.-]\d{1,2}|^\d{6}|\d{1,2}[月/]\d{1,2})日?)(?!\d)/.exec(text);
+  const first = /(?:^|[^0-9])((?:20\d{2}[年/.-]\d{1,2}[月/.-]\d{1,2}|^\d{6}|^\d{4}[月/]\d{1,2}|\d{1,2}[月/]\d{1,2})日?)(?!\d)/.exec(text);
   const date = first && performanceDateOrder({date:first[1]});
   let end = null;
   if (date) {
@@ -13351,6 +13355,7 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "summary-member") { selectViewerMember(e.target.value); return; }
   if (e.target.id === "summary-show") { selectSummaryShow(e.target.value); return; }
+  if (e.target.id === "summary-song" && e.target.value) { openSummarySong(e.target.value); return; }
   if (["file", "recfile", "swapfile", "exceloriginalfile"].includes(e.target.id)) {
     importSelection(e.target);
     return;
@@ -14435,23 +14440,26 @@ async function wrap(obj, g) {
 }
 
 /* ---- GitHub Gist：グループごとに配信する ---- */
-function publicationData(gid, previous, isolatedLibraries = false, routedSongIds) {
+function publicationData(gid, previous, isolatedLibraries = false, routedSongIds, allowedRecoverySong) {
   const g = group(gid);
   if (privateDeliveryGroup(g)) {
     const e = new Error('配信しないグループは送信できません。'); e.code = 'PRIVATE_PUBLICATION_BLOCKED'; throw e;
   }
-  const unresolved = unresolvedPublicationShows(gid);
+  // On a reconnected destination, the live merge keeps remote-only shows from its fresh read.
+  const unresolved = allowedRecoverySong ? [] : unresolvedPublicationShows(gid);
   if (unresolved.length && previous === undefined) {
     try { previous = JSON.parse(g.lastKey || "null"); } catch (_) { previous = null; }
   }
   if (unresolved.length && !previous && g.gistId) {
     const e = new Error("配信済みの公演を確認しています。"); e.code = "NEED_PREVIOUS_PUBLICATION"; throw e;
   }
-  const destination = songDeliveryGroupId;
+  const shows = showsNewestFirst().filter(sw => !sw.hidden && !sw.archive && !sw.archived && sw.recoverySource !== "original-workbooks" && (!sw.nopub || sw.deliveryMode === "song"));
+  const visibleIds = new Set(shows.map(sw => sw.id));
+  const songs = S.songs.filter(so => visibleIds.has(so.showId) && songDeliveryGroupId(so) === g.id && (!allowedRecoverySong || allowedRecoverySong(so)));
+  const withSongs = new Set(songs.map(so => so.showId));
   // 同じ歌詞を公演の数だけ送ると際限なく膨らむので、歌詞は1曲ぶんだけ持ち、
   // 各公演はそれを指す形にする。これで全公演をずっと残せる。
   const build = (showIds) => {
-    const songs = S.songs.filter((x) => destination(x) === g.id && showIds.includes(x.showId));
     if (routedSongIds) for (const song of songs) routedSongIds.push(song.id);
     const idx = new Map(songs.map((x, i) => [x.id, i]));
     const lib = [], libKey = new Map();
@@ -14556,7 +14564,7 @@ function publicationData(gid, previous, isolatedLibraries = false, routedSongIds
         });
         return arr;
       })(),
-      notes: S.notes.filter((n) => idx.has(n.songId) && songs.some(so => so.id === n.songId && so.showId === n.showId)).map((n) => ({
+      notes: S.notes.filter((n) => idx.has(n.songId) && songs[idx.get(n.songId)].showId === n.showId).map((n) => ({
         songIdx: idx.get(n.songId), lineIdx: n.lineIdx,
         memberNames: n.memberIds.map((mid) => (member(mid) || {}).name).filter(Boolean),
         tags: n.tags, memo: n.memo, ...(n.hand ? {hand:JSON.parse(JSON.stringify(n.hand))} : {}), pitch: n.pitch || null, lineEnd: n.lineEnd || null,
@@ -14564,16 +14572,13 @@ function publicationData(gid, previous, isolatedLibraries = false, routedSongIds
       })),
       memos: Object.entries(S.memos || {}).map(([k, v]) => {
         const [sid, sgid] = k.split("|");
-        return idx.has(sgid) && songs.some(so => so.id === sgid && so.showId === sid) ? { showId: sid, songIdx: idx.get(sgid), text: v } : null;
+        return idx.has(sgid) && songs[idx.get(sgid)].showId === sid ? { showId: sid, songIdx: idx.get(sgid), text: v } : null;
       }).filter((x) => x && x.text),
     };
   };
 
   // この配信先へ許可された公演を全て保持する。サイズを理由に古い記録を捨てない。
-  let ids = showsNewestFirst()
-    .filter((sw) => !sw.hidden && (!sw.nopub || sw.deliveryMode === "song"))
-    .filter((sw) => S.songs.some((x) => x.showId === sw.id && destination(x) === g.id))
-    .map((x) => x.id);
+  const ids = shows.filter(sw => withSongs.has(sw.id)).map(sw => sw.id);
   let d = build(ids);
   // メンバーが開いた時に最初に出す公演。
   // 公演の ts は「作った日時」なので、単に新しい順の先頭にすると
@@ -15145,6 +15150,10 @@ async function publishOne(gid) {
   let sent = false;
   try {
     const result = await gistPush(g.id, true);
+    if (result === "queued") {
+      pushState = S.autoPub ? "未送信（自動再試行）" : "未送信";
+      renderPublishStatus(); return {sent:false, state:pushState};
+    }
     sent = result === "sent";
     if (!sent && result !== "same") throw new Error("送信は完了していません。配信の復旧状況を確認してください。");
     publishIssues = g.publishWarning ? [g.name + "：" + g.publishWarning] : [];
@@ -15202,11 +15211,12 @@ async function publishGroups(silent) {
   const failed = [];
   publishIssues = [];
   const gone = [];
-  let sent = 0, limited = 0, unknown = 0;
+  let sent = 0, limited = 0, unknown = 0, queued = 0;
   for (const g of live) {
     try {
       const result = await gistPush(g.id, silent === "force");
       if (result === "sent") sent++;
+      else if (result === "queued") queued++;
       else if (result !== "same") failed.push(g.name + "：送信は完了していません。配信の復旧状況を確認してください。");
     }
     catch (e) {
@@ -15244,6 +15254,8 @@ async function publishGroups(silent) {
   if (failed.length) {
     pushState = unknown ? "配信結果不明（設定で確認・再送信）" : (sent ? "一部送信済（設定で原因を確認）" : "未送信（設定で原因を確認）");
     if (silent !== true) alert((unknown ? "配信結果を確認できませんでした。" : "送信できませんでした。") + "\n\n" + failed.join("\n"));
+  } else if (queued) {
+    pushState = S.autoPub ? "未送信（自動再試行）" : "未送信";
   } else {
     const d = new Date();
     pushState = `公開済 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
@@ -15260,14 +15272,17 @@ window.addEventListener("online", () => { if (/未送信|一部送信/.test(push
 // 変わっていない相手には送らない
 let pendingCheck = null;
 function hasPending() {
+  // A receipt can change before the editor saves another revision.
+  const bindings = S.recoveryDelivery?.version === 2 ? S.recoveryDelivery.targets || [] : [];
   const keys = S.groups.map(g => [g.id, g.gistId, g.nopub, g.lastKey, g.publishKeyPending].join(":")).join("|");
-  if (pendingCheck && pendingCheck.revision === stateRevision && pendingCheck.keys === keys) return pendingCheck.result;
+  const receipts = bindings.map(t => [t.groupId, t.status, t.expectedRemoteSha256].join(":")).join("|");
+  if (pendingCheck && pendingCheck.revision === stateRevision && pendingCheck.keys === keys && pendingCheck.receipts === receipts) return pendingCheck.result;
   const result = S.groups.some((g) => {
     if(typeof startupRecoveryNetworkHold!=='undefined'&&startupRecoveryNetworkHold&&typeof RecoveryDelivery!=='undefined')return RecoveryDelivery.pending(g.id);
     if (!g.gistId || g.nopub) return false;
     try { return g.publishKeyPending || !samePublicationKey(payloadKey(publicationData(g.id)), g.lastKey); } catch (e) { return true; }
   });
-  pendingCheck = { revision:stateRevision, keys, result };
+  pendingCheck = { revision:stateRevision, keys, receipts, result };
   return result;
 }
 

@@ -133,7 +133,7 @@ test('unknown PATCH outcome disables retries until read-only reconciliation',asy
 });
 test('opt-out during final digest prevents stale payload PATCH',async()=>{
  let mutate=false;const f=await fixture({digest:async(raw,c)=>{if(mutate&&raw.includes('"groupName":"Synthetic Group"')){c.S.shows[0].nopub=true;mutate=false;}}});await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
- mutate=true;await assert.rejects(()=>f.c.RecoveryDelivery.push('g',true));assert.equal(f.patches(),0);
+ mutate=true;assert.equal(await f.c.RecoveryDelivery.push('g',true),'queued');assert.equal(f.patches(),0);
 });
 
 test('final save failure retains pending ledger so reconciliation never repeats a successful PATCH',async()=>{
@@ -341,7 +341,7 @@ test('new-performance scope accepts a normal legacy mixed destination and exclud
   if(variant==='private')show.nopub=true;if(variant==='other')show.groupId='other';if(variant==='recovered')show.recoveredSourceShowId='another-source';if(variant==='hidden')show.hidden=true;
   if(variant==='mixed')show.deliveryMode='song';if(variant==='rerouted')show.deliveryGroupId='other';if(variant==='private-song')song.groupId='private';if(variant==='destination')f.c.S.groups[0].gistId='c'.repeat(32);if(variant==='duplicate')show.id='show';
   const before=JSON.stringify(f.c.S);
-  if(['private-song','destination','duplicate'].includes(variant))assert.throws(()=>Scope.extendForOwnedShows(f.c.S,plan.targets[0]));
+  if(['destination','duplicate'].includes(variant))assert.throws(()=>Scope.extendForOwnedShows(f.c.S,plan.targets[0]));
   else assert.deepEqual(Scope.extendForOwnedShows(f.c.S,plan.targets[0]).showIds,variant==='mixed'?['show','new-reny']:['show']);
   assert.equal(JSON.stringify(f.c.S),before);assert.equal(f.patches(),0);
  }
@@ -593,13 +593,42 @@ test('automatic readback waits during editing and holds changed remote content w
  assert.equal(await f.c.RecoveryDelivery.reconcilePending(),false);assert.equal(f.calls.length,after);
 });
 
-test('blocked transient delivery automatically verifies the same source then sends queued notes',async()=>{
- let offline=false;const f=await fixture({network:async()=>{if(offline)throw Error('network failure');}});await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
+test('a failed preflight read keeps notes queued and sends the latest revision when the network returns',async()=>{
+ let offline=false;const f=await fixture({network:async()=>{if(offline)throw Error('network failure');}});
+ await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
+ const binding=f.c.S.recoveryDelivery.targets[0],group=f.c.S.groups[0],priorKey=group.lastKey;
+ let now=Date.now();f.c.Date=class extends Date{static now(){return now;}};
  f.c.S.notes[0].memo='New correction';f.c.save();await f.c.saveNow();offline=true;
- await assert.rejects(()=>f.c.RecoveryDelivery.push('g',true));assert.equal(f.c.S.recoveryDelivery.targets[0].status,'blocked');assert.equal(f.patches(),0);
- f.c.publishIssues=['Synthetic Group：'+f.c.S.recoveryDelivery.targets[0].lastFailure];
- offline=false;assert.equal(await f.c.RecoveryDelivery.reconcilePending(),true);assert.deepEqual(Array.from(f.c.publishIssues),[]);assert.equal(f.c.S.recoveryDelivery.targets[0].status,'ready');assert.equal(f.patches(),0);
- assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');assert.equal(JSON.parse(f.remote()).notes[0].memo,'New correction');assert.equal(f.patches(),1);
+ assert.equal(await f.c.RecoveryDelivery.push('g',false),'queued');assert.equal(binding.status,'ready');assert.equal(binding.pendingDigest,undefined);
+ assert.equal(group.lastKey,priorKey);assert.equal(f.c.RecoveryDelivery.pending('g'),true);assert.equal(f.patches(),0);
+ const reads=f.calls.length;assert.equal(await f.c.RecoveryDelivery.push('g',false),'queued');assert.equal(f.calls.length,reads);
+ offline=false;now+=61000;assert.equal(await f.c.RecoveryDelivery.push('g',false),'sent');
+ assert.equal(JSON.parse(f.remote()).notes[0].memo,'New correction');assert.equal(f.patches(),1);
+});
+
+test('an edit during intent persistence abandons only the undispatched send and publishes fresh notes',async()=>{
+ let edited=false;const f=await fixture({persist:async c=>{
+   if(c.S.recoveryDelivery?.targets[0]?.status==='sending'&&!edited){edited=true;c.S.notes[0].memo='Edited while saving';}
+ }});
+ await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
+ const binding=f.c.S.recoveryDelivery.targets[0],previous=clone(binding),lastKey=f.c.S.groups[0].lastKey;
+ assert.equal(await f.c.RecoveryDelivery.push('g',true),'queued');assert.equal(edited,true);assert.equal(f.patches(),0);
+ assert.deepEqual(clone(binding),previous);assert.equal(f.c.S.groups[0].lastKey,lastKey);
+ const stored=JSON.parse(f.idb.record('state:'+(f.c.saveSeq%2)).txt);assert.equal(stored.recoveryDelivery.targets[0].status,'ready');
+ assert.equal(stored.notes[0].memo,'Edited while saving');assert.equal(stored.groups[0].publishKeyPending,true);
+ assert.equal(await f.c.RecoveryDelivery.push('g',false),'sent');assert.equal(JSON.parse(f.remote()).notes[0].memo,'Edited while saving');assert.equal(f.patches(),1);
+});
+
+test('an editor receipt poll cannot postpone repair of an old blocked target',async()=>{
+ const f=await fixture();await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
+ const target=f.c.S.recoveryDelivery.targets[0];target.status='blocked';target.lastFailure='Prior read failed';
+ f.c.S.notes[0].memo='Still waiting';const before=f.calls.length;
+ assert.equal(await f.c.RecoveryDelivery.reconcilePending({receiptsOnly:true}),false);assert.equal(f.calls.length,before);
+ assert.equal(await f.c.RecoveryDelivery.reconcilePending(),true);assert.equal(target.status,'ready');assert.equal(f.patches(),0);
+ assert.equal(await f.c.RecoveryDelivery.push('g',false),'sent');assert.equal(JSON.parse(f.remote()).notes[0].memo,'Still waiting');
 });
 
 test('blocked digest drift resumes when last published managed content is unchanged, preserving local edits',async()=>{

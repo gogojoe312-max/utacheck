@@ -38,6 +38,12 @@ async function checkMemberFeedbackStart(page,width,{screenshot}){
   // IDs for newly received songs/notes are device-local. Compare source content
   // and counts across the actual receive/save/reload path, without deleting any.
   assert.equal(await page.evaluate(()=>S.songs.length),16);assert.equal(await page.evaluate(()=>S.pubNotes.length),60);assert.equal(await page.evaluate(()=>S.shows.length),3);
+  assert.deepEqual(await page.locator('#summary-song option').allTextContents(),['曲を選ぶ','保持する合成曲 2-0','保持する合成曲 2-1']);
+  await page.locator('#summary-song').selectOption({label:'保持する合成曲 2-1'});
+  await page.waitForSelector('[data-lyric-line="0"]');
+  assert.match(await page.locator('[data-lyric-line="0"]').innerText(),/保持する合成歌詞 2-1/);
+  await page.locator('[data-act="summary-back"]').click();
+  assert.equal(await page.locator('#summary-show').inputValue(),'feedback-empty');
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));await page.waitForFunction(()=>S.showId==='feedback-empty');assert.equal(await page.locator('.member-note').count(),0);await screenshot(page,width,'member-feedback-latest-on-resume');
   assert.equal(await page.evaluate(()=>JSON.stringify([S.shows,S.songs.map(({id,...song})=>song),S.notes,S.pubNotes.map(({id,songId,...note})=>note),S.members,S.rosters,S.subs,S.gsubs,S.memos,S.staffMemos])),content);
  }catch(error){await screenshot(page,width,'member-feedback-start-failure');throw error;}finally{

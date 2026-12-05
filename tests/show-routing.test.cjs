@@ -269,3 +269,41 @@ test('opting out of an unresolved legacy show never infers a new recipient for a
  run("setSongDelivery(['a'],'')");
  assert.equal(run("songDeliveryGroupId(S.songs[1])"),'');assert.equal(run("publicationData('rose').songs.length"),0);
 });
+
+test('recovery publishes only permitted native songs and drops unresolved history from the outgoing projection',()=>{
+ const {c,run}=setup();
+ c.member=id=>({name:id==='absent-secret'?'EXCLUDED absent member':id});
+ c.S.shows[0].absent=['absent-secret'];
+ c.previous=run("publicationData('ocha')");
+ // This formerly public show now has an ambiguous destination. The regular
+ // publisher retains its historical copy. Recipient recovery must not copy it.
+ c.S.shows[0].name='合同公演';
+ c.S.songs.push({id:'mixed',groupId:'rose',showId:'o',title:'別の曲',lines:[],blocks:{}});
+ c.S.shows.push({id:'keep',groupId:'ocha',name:'対象公演'},{id:'skip',groupId:'ocha',name:'EXCLUDED show',folder:'EXCLUDED folder',absent:['absent-secret']});
+ c.S.folderOrder=['EXCLUDED folder'];
+ for(const [id,showId,title] of [['selected','keep','選んだ曲'],['sibling','keep','EXCLUDED sibling'],['all-excluded','skip','EXCLUDED song']]){
+  c.S.songs.push({id,showId,groupId:'ocha',title,lines:[{t:title}],blocks:{}});
+  c.S.notes.push({songId:id,showId,memberIds:[],tags:[],lineIdx:0,memo:title+' 指摘'});
+  c.S.memos[showId+'|'+id]=title+' 総括';
+ }
+ c.S.songs.find(song=>song.id==='selected').from='sibling';
+ c.S.subs['keep|sibling']={0:['absent-secret']};
+ c.S.gsubs['keep|sibling']={A:['absent-secret']};
+ c.routed=[];
+ const before=JSON.stringify(c.S);
+ const normal=run("publicationData('ocha',previous)");
+ assert(normal.shows.some(show=>show.id==='o'));
+ assert(normal.notes.some(note=>note.memo==='指摘A'));
+ const recovered=run("publicationData('ocha',previous,false,routed,song=>song.id==='selected')");
+ assert.deepEqual(Array.from(c.routed),['selected']);
+ assert.deepEqual(Array.from(recovered.shows,show=>show.id),['keep']);
+ assert.deepEqual(Array.from(recovered.lib,entry=>entry.title),['選んだ曲']);
+ assert.equal(recovered.songs.length,1);
+ assert.equal(recovered.songs[0].fromIdx,null);
+ assert.equal(recovered.focusShow,'keep');
+ assert.deepEqual(Array.from(recovered.notes,n=>[n.songIdx,n.memo]),[[0,'選んだ曲 指摘']]);
+ assert.deepEqual(Array.from(recovered.memos,m=>[m.songIdx,m.text]),[[0,'選んだ曲 総括']]);
+ assert.equal(recovered.subs.length+recovered.gsubs.length,0);
+ assert.doesNotMatch(JSON.stringify(recovered),/EXCLUDED|指摘A|総括A|曲A/);
+ assert.equal(JSON.stringify(c.S),before);
+});
