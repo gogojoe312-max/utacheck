@@ -1,0 +1,26 @@
+name: Member catalog browser check
+on:
+  push:
+    branches: ['qa/member-catalog-parity-20261205']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-test-browsers.sh
+      - name: Compare member catalogs on three browser profiles
+        run: |
+          python3 -m http.server 4149 --bind 127.0.0.1 > "$RUNNER_TEMP/member-server.log" 2>&1 &
+          node tests/member-show-parity-focused-only.cjs
+        env:
+          NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
+          BROWSER_ENGINE: ${{ matrix.engine }}
