@@ -30,3 +30,31 @@ for(const reviewView of ['summary','absent'])test('new received notes preserve s
  c.data.songs=[{showId:'today'}];c.data.shows=[{id:'today'}];c.justUpdated=0;
  vm.runInContext('applySetlist(data)',c);assert.equal(c.S.showId,'today');assert.equal(c.U.view,reviewView);
 });
+
+test('viewer settings, performance picker and summary keep the same received concerts across saved filters',()=>{
+ const shows=[{id:'normal',name:'12/5',folder:'Tour',ts:3},{id:'absence',name:'12/5',folder:'Tour',ts:2},
+   {id:'other-folder',name:'12/5',folder:'Encore',ts:1,recoverySource:'original-workbooks',groupId:'old-editor-group'},
+   {id:'unshared',name:'Other recipient'},{id:'hidden',name:'Hidden',hidden:true}];
+ const songs=shows.map(show=>({showId:show.id,groupId:show.id==='unshared'?'other':'recipient'}));
+ const S={shows,songs,groupId:'recipient',showId:'removed',groups:[{id:'recipient'},{id:'other'}],memberSourceFocusShow:'absence'};
+ const U={showFilter:'__unassigned__',songIdx:2,allShows:false};
+ const c=vm.createContext({S,U,preview:null,VIEW:()=>true,showsNewestFirst:()=>S.shows,
+   liveGroups:()=>S.groups,readViewSelection:()=>({version:1,showId:'removed',groupId:'other',showFilter:'__unassigned__'}),
+   recoveryMaterialShow:sw=>sw.recoverySource==='original-workbooks',showGroupIds:sw=>[sw.groupId||'recipient'],
+   showDeliveryGroupId:sw=>sw.groupId||'recipient'});
+ const fn=name=>{const start=src.indexOf('function '+name+'(');return src.slice(start,src.indexOf('\n}',start)+2);};
+ for(const name of ['memberPerformanceGroups','memberAvailableShows','memberPerformanceVersion','normalizeMemberPerformanceSelection',
+     'summaryShows','showsFor','latestPerformance','performanceDateOrder','performanceSelectionOrder',
+     'memberPerformanceDates','memberPerformanceDateOrder','restoreViewSelection'])vm.runInContext(fn(name),c);
+ const before=JSON.stringify([shows,songs]);
+ for(const filter of ['__unassigned__','__archive__','other','']){
+   U.showFilter=filter;
+   assert.deepEqual(Array.from(c.showsFor(),s=>s.id),['absence','other-folder']);
+   assert.deepEqual(Array.from(c.summaryShows(),s=>s.id),['absence','other-folder']);
+ }
+ assert.equal(c.normalizeMemberPerformanceSelection(),true);assert.equal(S.showId,'absence');
+ assert.equal(U.songIdx,0);assert.equal(c.normalizeMemberPerformanceSelection(),false);
+ c.restoreViewSelection('removed',true);
+ assert.equal(U.showFilter,'');assert.equal(S.showId,'absence');
+ assert.equal(JSON.stringify([shows,songs]),before);
+});

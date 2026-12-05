@@ -24,3 +24,24 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run all Node regression tests
+        run: |
+          set +e
+          node --test tests/*.test.cjs > "$RUNNER_TEMP/member-tests.tap" 2>&1
+          rc=$?
+          python3 - "$RUNNER_TEMP/member-tests.tap" <<'PY'
+          import sys
+          lines=open(sys.argv[1]).read().splitlines()
+          for i,line in enumerate(lines):
+              if line.lstrip().startswith('not ok'):
+                  print('\n'.join(lines[max(0,i-1):i+35]))
+          print('\n'.join(lines[-12:]))
+          PY
+          exit "$rc"
