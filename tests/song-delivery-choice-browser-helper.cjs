@@ -78,7 +78,8 @@ async function checkSongDeliveryChoice(page,width,{browser,screenshot}) {
     await screen.waitForFunction(()=>typeof normalStartupInitialized!=='undefined' && normalStartupInitialized && S.srcGroup==='ロージークロニクル' && U.view==='summary');
     const received=screen.locator('.member-note');assert.equal(await received.count(),1);
     assert.match(await received.innerText(),/合成指摘 0/);await received.click();
-    assert.match(await screen.locator('[data-lyric-line="0"] .txt').innerText(),/合成歌詞 0/);
+    const text=await screen.locator('[data-lyric-line="0"] .txt [data-c]').allTextContents();
+    assert.equal(text.join('').replace(/\u00a0/g,' '),'合成歌詞 0');
     assert.deepEqual(await screen.evaluate(()=>SONGS().map(so=>so.title)),['選んで配信する合成曲']);
     await screenshot(screen,width,'selected-song-received-on-member-link');
   } finally { await member.close(); }
