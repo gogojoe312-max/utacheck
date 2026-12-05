@@ -4,7 +4,8 @@
 let startupPhase = 'loading';
 const initialMemberEntry = typeof MemberLinkSession !== 'undefined' && typeof location !== 'undefined'
   ? MemberLinkSession.parse(location.hash) : null;
-let isolatedMemberSession = null, memberCacheTimer = null;
+let isolatedMemberSession = null, memberCacheTimer = null, rememberMemberHome = false;
+const memberHomeKey = 'utacheck.member-home:v1';
 function memberReaderActive() {
   return startupPhase === 'member' && !!isolatedMemberSession;
 }
@@ -82,7 +83,7 @@ for (const type of ['click','input','change','keydown','submit','pointerdown','d
   if(type==='click'&&originalBackup&&startupPhase==='ready'){
     event.preventDefault();event.stopImmediatePropagation();if(!originalBackup.disabled)void recoveryInspectOriginalBackup();return;
   }
-  if (memberUIAvailable() || event.target.closest?.('[data-inbox-owner-reload]')) return;
+  if (recordingInboxCanWrite() || (typeof memberReaderActive === 'function' && memberReaderActive()) || event.target.closest?.('[data-inbox-owner-reload]')) return;
   const fileControl=event.target.closest?.('#startup-file-input,#startup-file-password,#startup-file-label,#startup-file-visibility,#startup-file-check,#startup-file-cancel,#startup-file-restore');
   if(startupPhase==='blocked'&&fileControl?.closest?.('#startup-protection')){
     event.stopImmediatePropagation();
@@ -1271,6 +1272,14 @@ async function load() {
     startupOriginalSnapshotRaw=JSON.stringify({slots:snapshot.slots,legacy:snapshot.legacy});
     recoveryHold=entry ? await memberStartupRead(idbGet('recovery:network-hold:v1')) : await idbGet('recovery:network-hold:v1');
     if (entry && recoveryHold !== undefined) return beginMemberSession(entry);
+    const emptyEditor = recoveryHold === undefined && snapshot.legacy === null && !snapshot.broken.length &&
+      snapshot.slots.every(slot => !slot.present);
+    if (emptyEditor && typeof MemberLinkSession !== 'undefined' && !recordingInboxProfileRequired) {
+      if (!entry && !location.hash && !location.search) {
+        try { entry = MemberLinkSession.parse(localStorage.getItem(memberHomeKey)); } catch (_) {}
+      }
+      if (entry?.src) return beginMemberSession(entry,true);
+    }
     startupRecoveryNetworkHold=recoveryHold!==undefined;
     startupRecoverySourceKind=['local-publication','local-excel','cloud-backup','cloud-publication'].includes(recoveryHold?.sourceKind)?recoveryHold.sourceKind:'';
     startupRecoveryExcelSummary=recoveryHold?.sourceKind==='local-excel'&&Number.isSafeInteger(recoveryHold.excelSummary?.read)&&recoveryHold.excelSummary.read>=0
@@ -2740,14 +2749,20 @@ function incomingMemberSource() {
 function saveMemberCache() {
   clearTimeout(memberCacheTimer);
   memberCacheTimer = null;
-  if (memberReaderActive()) isolatedMemberSession.save(S);
+  if (!memberReaderActive() || !isolatedMemberSession.save(S) || !rememberMemberHome) return;
+  // Only an originally empty editor store may use this source for a home-screen launch.
+  // Persist the link without its passphrase, after a successful member cache save.
+  try { localStorage.setItem(memberHomeKey, '#g=' + b64e(new TextEncoder().encode(JSON.stringify({src:S.linkSrc})))); }
+  catch (_) { /* The link still works in memory. */ }
 }
-function beginMemberSession(entry) {
+function beginMemberSession(entry, home = rememberMemberHome) {
   if (memberReaderActive()) saveMemberCache();
   let storage;
   try { storage = window.localStorage; } catch (_) { /* Memory-only browser. */ }
   const link = {...entry, src:latestRaw(entry.src)};
   isolatedMemberSession = MemberLinkSession.open(link, {...S0,deviceId:uid()+uid()}, storage);
+  rememberMemberHome = home;
+  startupOriginalSnapshotRaw = null;
   const viewer = isolatedMemberSession.state;
   S = viewer;
   startupPhase = 'member';
@@ -16991,9 +17006,17 @@ function copyText(t, msg) {
 })();
 // 指摘の画面を開いたままアプリを閉じても、書きかけのメモが消えないように記録してから保存する
 const flushSheet = () => { if (U.sheet && sheetHasInput()) { clearTimeout(sheetTimer); commitNote(); } };
-window.addEventListener("pagehide", () => { if (typeof memberReaderActive === 'function' && memberReaderActive()) { saveMemberCache(); return; } if (!recordingInboxCanWrite()) return; flushSheet(); commitFields(); save(); saveNow(); });
+window.addEventListener("pagehide", () => { if (!recordingInboxCanWrite()) {
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) saveMemberCache();
+  return;
+} flushSheet(); commitFields(); save(); saveNow(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden && recordingInboxCanWrite()) { flushSheet(); commitFields(); save(); saveNow(); } });
 window.addEventListener("hashchange", () => {
+  // A browser can follow a shared link in the tab already showing diagnostics.
+  if (typeof startupPhase !== "undefined" && startupPhase === "blocked" && /^#g=/.test(location.hash)) {
+    location.reload();
+    return;
+  }
   if (typeof memberReaderActive === 'function' && memberReaderActive()) {
     const entry = MemberLinkSession.parse(location.hash);
     if (!entry) { location.reload(); return; }

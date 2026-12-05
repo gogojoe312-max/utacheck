@@ -100,6 +100,11 @@ async function checkMemberProtectedStartup(owner,width,{browser}) {
     assert.deepEqual(await ownerSnapshot(storage),before);
     await storage.goto(app.href);
     await storage.locator('#startup-protection').waitFor();
+    // Following a fragment link in the same browser tab is a same-document navigation.
+    await storage.evaluate(hash=>{location.hash=hash;},link.hash);
+    await storage.locator('.member-note').filter({hasText:'更新後の合成指摘'}).waitFor();
+    assert.equal(await storage.locator('#startup-protection').count(),0);
+    assert.deepEqual(await ownerSnapshot(storage),before);
     assert.deepEqual(unexpected,[]);
     await checkMemberWithoutStorage(browser,width,app,source,wire);
     return {memberLinkWorksWithProtectedOwnerStorage:true,memberReceivesChangesWhileOwnerDataProtected:true,
