@@ -54,7 +54,7 @@ async function checkMemberEncryptedHome(owner,width,{browser}){
   unexpected.push([req.method(),url.origin]);return route.abort();
  });
  await context.addInitScript(()=>{window.__ownerPaint=false;
- new MutationObserver(()=>{if(document.querySelector('#startup-protection,[data-act="go-setup"]'))window.__ownerPaint=true;}).observe(document,{childList:true,subtree:true});});
+ new MutationObserver(()=>{if(document.querySelector('#startup-protection,#startup-backup-check,[data-act="addshow"],[data-act="bkfile"]'))window.__ownerPaint=true;}).observe(document,{childList:true,subtree:true});});
  const page=await context.newPage();page.setDefaultTimeout(10000);
  page.on('dialog',async d=>{if(d.type()==='prompt'){prompts++;await d.accept(password);}else{unexpected.push(['dialog',d.type()]);await d.dismiss();}});
  const link=new URL(app);link.hash='g='+Buffer.from(JSON.stringify({src:source})).toString('base64url');
