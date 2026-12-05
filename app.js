@@ -118,7 +118,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.94";
+const APP_VER = "16.41.58.95";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1645,11 +1645,19 @@ function showDeliveryGroupId(sw) {
   if (sw.deliveryMode === "song") return "";
   return S.groups.some(g => g.id === sw.deliveryGroupId) ? sw.deliveryGroupId : autoShowGroupId(sw);
 }
+function editableLiveDeliverySong(so, sw) {
+  return !!sw && !sw.hidden && !sw.archived && !sw.archive && !sw.recoverySource && !sw.recoveredSourceShowId
+    && !so.hidden && !so.archived && !so.archive && !so.nopub && !so.recoveredFromOriginalExcel;
+}
 function songDeliveryGroupId(so) {
   if (so.deliveryGroupId === "") return "";
   const sw = S.shows.find(sw => sw.id === so.showId);
+  // Only the owner's song picker can override the private default of a mixed show.
+  if (so.memberDeliveryOverride === true && sw?.deliveryMode === "song" && so.groupId === so.deliveryGroupId
+      && editableLiveDeliverySong(so, sw) && S.groups.some(g => g.id === so.deliveryGroupId && !g.recordingOnly)) return so.deliveryGroupId;
   const privateId = [so.groupId, so.deliveryGroupId, sw && sw.groupId, sw && sw.deliveryGroupId].find(id => privateDeliveryGroup(S.groups.find(g => g.id === id)));
   if (privateId) return privateId;
+  if (sw?.nopub) return "";
   // A normal show has one destination. Old song import groups cannot override it.
   const showGroup = showDeliveryGroupId(sw);
   if (showGroup) return showGroup;
@@ -1659,7 +1667,7 @@ function songDeliveryGroupId(so) {
 }
 function showGroupIds(sw) {
   const id = showDeliveryGroupId(sw);
-  if (id) return [id];
+  if (id && sw.deliveryMode !== "song") return [id];
   return [...new Set(S.songs.filter(so => so.showId === sw.id).map(songDeliveryGroupId).filter(Boolean))];
 }
 function setCurrentShowGroup(groupId) {
@@ -1679,29 +1687,41 @@ function setCurrentShowGroup(groupId) {
   rememberViewSelection(); save(); schedulePush(); render();
 }
 function setSongDelivery(ids, groupId) {
-  if (VIEW() || (groupId && !S.groups.some(g => g.id === groupId))) return;
-  ids.forEach(id => {
+  if (VIEW() || S.recMode || (groupId && !S.groups.some(g => g.id === groupId && !g.recordingOnly))) return;
+  let changed = false;
+  for (const id of ids) {
     const so = S.songs.find(x => x.id === id);
-    if (so) {
-      if (privateDeliveryGroup(S.groups.find(g => g.id === songDeliveryGroupId(so))) && !privateDeliveryGroup(S.groups.find(g => g.id === groupId))) return;
-      const sw = S.shows.find(x => x.id === so.showId);
-      // Choosing a different song destination is an explicit opt-in to mixed delivery.
-      if (sw && groupId && groupId !== showDeliveryGroupId(sw)) {
-        const previous = showDeliveryGroupId(sw);
-        if (previous) S.songs.filter(x => x.showId === sw.id).forEach(x => {
-          if (x.deliveryGroupId !== "" && !S.groups.some(g => g.id === x.groupId && privateDeliveryGroup(g))) x.deliveryGroupId = previous;
-        });
-        sw.deliveryMode = "song";
-      }
-      so.groupId = groupId; so.deliveryGroupId = groupId;
+    const sw = so && S.shows.find(show => show.id === so.showId);
+    if (!so || !editableLiveDeliverySong(so, sw)) continue;
+    if (groupId && sw.deliveryMode !== "song" && (sw.nopub || groupId !== showDeliveryGroupId(sw))) {
+      // Freeze the effective defaults before changing the meaning of stored import groups.
+      const siblings = S.songs.filter(x => x.showId === sw.id);
+      const routes = siblings.map(songDeliveryGroupId);
+      siblings.forEach((sibling, index) => {
+        sibling.deliveryGroupId = routes[index];
+        delete sibling.memberDeliveryOverride;
+      });
+      sw.deliveryMode = "song";
     }
+    so.groupId = groupId;
+    so.deliveryGroupId = groupId;
+    so.memberDeliveryOverride = true;
+    changed = true;
+  }
+  if (changed) { save(); schedulePush(); }
+  return changed;
+}
+function showHasPublishedSongOverride(sw) {
+  return sw?.deliveryMode === "song" && S.songs.some(so => {
+    if (so.showId !== sw.id || so.memberDeliveryOverride !== true) return false;
+    const id = songDeliveryGroupId(so);
+    return !!id && S.groups.some(g => g.id === id && !privateDeliveryGroup(g));
   });
-  save(); schedulePush();
 }
 function showDeliveryLabel(sw) {
   if(S.recoveryDelivery&&S.recoveryDelivery.version!==2&&S.recoveryDelivery.targets?.some(t=>t.showIds?.includes(sw.id)))return "配信停止・接続ファイル更新待ち";
   if(S.recoveryDelivery?.targets?.some(t=>t.heldLocalShowIds?.includes(sw.id)))return "現配信保持・端末差分は保留";
-  if (sw.nopub) return sw.recoveredSourceShowId ? "復旧済み・配信再接続待ち" : "配信しない";
+  if (sw.nopub && !showHasPublishedSongOverride(sw)) return sw.recoveredSourceShowId ? "復旧済み・配信再接続待ち" : "配信しない";
   const songs = S.songs.filter(so => so.showId === sw.id);
   if (songs.length && songs.every(so => {
     const id = songDeliveryGroupId(so);
@@ -1857,14 +1877,17 @@ function selectShow(id) {
 function setShowDelivery(id, groupId) {
   if (VIEW() || (groupId && groupId !== "__songs__" && !S.groups.some(g => g.id === groupId))) return;
   const sw = S.shows.find(sw => sw.id === id); if (!sw) return;
-  if (privateDeliveryGroup(S.groups.find(g => g.id === showDeliveryGroupId(sw))) && groupId && !privateDeliveryGroup(S.groups.find(g => g.id === groupId))) return;
+  const privateDefault = privateDeliveryGroup(S.groups.find(g => g.id === showDeliveryGroupId(sw)));
+  if (privateDefault && groupId && groupId !== "__songs__" && !privateDeliveryGroup(S.groups.find(g => g.id === groupId))) return;
   if (groupId === "__songs__") {
-    sw.deliveryMode = "song"; delete sw.deliveryGroupId;
+    sw.deliveryMode = "song";
+    if (!privateDefault) delete sw.deliveryGroupId;
   } else {
     delete sw.deliveryMode;
     if (groupId) sw.deliveryGroupId = groupId;
     else delete sw.deliveryGroupId;
     S.songs.filter(so => so.showId === id).forEach(so => {
+      delete so.memberDeliveryOverride;
       if (so.deliveryGroupId !== "" && !S.groups.some(g => g.id === so.deliveryGroupId && privateDeliveryGroup(g))) delete so.deliveryGroupId;
     });
   }
@@ -6926,6 +6949,8 @@ function viewLive() {
   const noSong = VIEW() && !SONGS().length;
   const publicationGroup = s && !S.recMode && !VIEW() ? songDeliveryGroupId(s) : "";
   const publicationStatus = publicationStatusText(publicationGroup || undefined);
+  const privateSong = s && !S.recMode && !VIEW()
+    ? !publicationGroup || privateDeliveryGroup(S.groups.find(g => g.id === publicationGroup)) : showNoPub();
   return `
   ${preview ? `<div class="noprint" style="padding:10px 12px;background:#1F2E24;color:#8FD9A8;font-size:12px">
       メンバーの見え方を確認中（手元のデータは変わりません／既読も残りません）
@@ -6957,7 +6982,7 @@ function viewLive() {
       <div class="t2">${s && s.mark ? `<b style="color:var(--accent)">★</b> ` : ""}${s && !S.recMode && takeLabel(s) ? `<b class="tkmk">${h(takeLabel(s))}</b>` : ""}${h(s ? s.title : "曲がありません")}</div>
       <div class="t1">${S.recMode
         ? `録音${s ? " ・ " + h(recordingClassification(s).artist) : ""}`
-        : `${s ? h((S.groups.find((x) => x.id === (VIEW() ? s.groupId : songDeliveryGroupId(s))) || {}).name || "") + " ・ " : ""}${h(showName() || "公演名未設定")}${SONGS().length ? ` ・ ${U.songIdx + 1}/${SONGS().length}` : ""}${showNoPub() ? ` ・ <span style="color:var(--dim)">配信しない</span>` : `<span data-push-state data-publication-group="${h(publicationGroup || "")}" style="color:${/未送信|保留|一部送信|確認待ち|確認事項|結果不明/.test(publicationStatus) ? "var(--bad)" : "var(--dim)"}">${publicationStatus ? " ・ " + h(publicationStatus) : ""}</span>`}`}${recWho()}${S.recMode ? `<span id="pcd2" style="margin-left:8px;font-variant-numeric:tabular-nums"></span>` : ""}</div>
+        : `${s ? h((S.groups.find((x) => x.id === (VIEW() ? s.groupId : songDeliveryGroupId(s))) || {}).name || "") + " ・ " : ""}${h(showName() || "公演名未設定")}${SONGS().length ? ` ・ ${U.songIdx + 1}/${SONGS().length}` : ""}${privateSong ? ` ・ <span style="color:var(--dim)">配信しない</span>` : `<span data-push-state data-publication-group="${h(publicationGroup || "")}" style="color:${/未送信|保留|一部送信|確認待ち|確認事項|結果不明/.test(publicationStatus) ? "var(--bad)" : "var(--dim)"}">${publicationStatus ? " ・ " + h(publicationStatus) : ""}</span>`}`}${recWho()}${S.recMode ? `<span id="pcd2" style="margin-left:8px;font-variant-numeric:tabular-nums"></span>` : ""}</div>
       ${typeof ArrangementVerificationUI !== "undefined" ? ArrangementVerificationUI.html(s) : ""}
       ${VIEW() && S.pubAt ? `<div class="song-freshness">${freshLine()}</div>` : ""}
     </button>
@@ -7302,7 +7327,7 @@ function organizeSheetHTML(m) {
       + `<p class="note">${m.scope ? "表示中のグループが対象です。" : "全グループの表示中の公演が対象です。"}フォルダを削除しても公演・曲・記録・録音は残ります。</p>`;
   } else if (m.mode === "actions" && item) {
     body = btn("editshow","公演名・グループ・フォルダを編集") + btn("show-delivery","配信先を変更")
-      + btn("showpub", item.nopub ? "配信を有効にする" : "配信を止める")
+      + btn("showpub", item.nopub && !showHasPublishedSongOverride(item) ? "配信を有効にする" : "配信を止める")
       + btn("copyshow","公演を複製") + btn("delshow","公演を削除",'style="color:var(--bad)"');
   } else {
     const folder = m.folder ?? folderOf(item), name = m.mode === "folder" ? (m.id || "") : (item?.name || "");
@@ -7368,7 +7393,12 @@ function saveOrganization(m, values) {
         delete item.deliveryGroupId;
       }
       if (values.deliveryMode === "song") item.deliveryMode = "song";
-      else if (values.deliveryMode === "show") delete item.deliveryMode;
+      else if (values.deliveryMode === "show") {
+        if (item.deliveryMode === "song") {
+          for (const so of S.songs) if (so.showId === item.id) delete so.memberDeliveryOverride;
+        }
+        delete item.deliveryMode;
+      }
       if (item.id === S.showId) syncShowGroup();
     }
     else {
@@ -11665,8 +11695,13 @@ document.addEventListener("click", async (e) => {
     await changePerformanceFolderOrder("date"); return;
   }
   if (new Set(['draw','word','resetsubs','setblock','unassign','setassign','absent-clear','dupshow','set-show-delivery','usegroup','m-setgroup','delpicked','deletesong','deleteshow','word-save']).has(a) && !VIEW() && !preview) {
+    const groupMenu = a === "m-setgroup" ? U.menu : null;
+    const showAtClick = S.showId;
     if (!await automaticBackupBeforeEdit(a)) return;
-    if (!b.isConnected) return;
+    if (a === "m-setgroup") {
+      // Saving may repaint the same sheet. A later menu or different show owns a different choice.
+      if (groupMenu?.kind !== "group" || U.menu !== groupMenu || S.showId !== showAtClick || VIEW() || preview || S.recMode) return;
+    } else if (!b.isConnected) return;
   }
   // iPhoneではボタンを押しても入力欄からフォーカスが移らないことがある。
   // 明示的なボタン操作は、内容を確保して入力を終え、描画待ちで止まらないようにする。
@@ -11885,7 +11920,7 @@ document.addEventListener("click", async (e) => {
       }
       render(); break;
     }
-    case "m-group": U.menu = { kind: "group", id: U.menu.id }; renderSheet(); break;
+    case "m-group": U.menu = { ...U.menu, kind: "group" }; renderSheet(); break;
     case "m-chk": { const q = U.menu.id; U.menu = null; exportCheckXlsx(q); render(); break; }
     case "m-pdf": {
       const q = U.menu.id; U.menu = null;
@@ -12196,10 +12231,11 @@ document.addEventListener("click", async (e) => {
     case "showpub": {
       if(S.recoveryDelivery?.targets?.some(t=>t.heldLocalShowIds?.includes(id))){alert("この公演は現配信版を保持しています。端末版との差分を確認するまで、この公演だけの配信設定変更は保留です。");break;}
       const sw = S.shows.find((x) => x.id === id); if (!sw) break;
-      if (!sw.nopub) {
+      if (!sw.nopub || showHasPublishedSongOverride(sw)) {
         const n = S.songs.filter((x) => x.showId === id).length;
         if (!confirm(`「${sw.name}」を配信しないようにします。\n\nこの公演の 曲${n}件 と記録は、メンバーに見えなくなります。\n手元のデータは消えません。`)) break;
         sw.nopub = 1;
+        for (const so of S.songs) if (so.showId === sw.id) delete so.memberDeliveryOverride;
       } else delete sw.nopub;
       save(); schedulePush(); render();
       break;
@@ -14397,7 +14433,7 @@ async function wrap(obj, g) {
 }
 
 /* ---- GitHub Gist：グループごとに配信する ---- */
-function publicationData(gid, previous, isolatedLibraries = false) {
+function publicationData(gid, previous, isolatedLibraries = false, routedSongIds) {
   const g = group(gid);
   if (privateDeliveryGroup(g)) {
     const e = new Error('配信しないグループは送信できません。'); e.code = 'PRIVATE_PUBLICATION_BLOCKED'; throw e;
@@ -14414,6 +14450,7 @@ function publicationData(gid, previous, isolatedLibraries = false) {
   // 各公演はそれを指す形にする。これで全公演をずっと残せる。
   const build = (showIds) => {
     const songs = S.songs.filter((x) => destination(x) === g.id && showIds.includes(x.showId));
+    if (routedSongIds) for (const song of songs) routedSongIds.push(song.id);
     const idx = new Map(songs.map((x, i) => [x.id, i]));
     const lib = [], libKey = new Map();
     const used = [];
@@ -14479,7 +14516,7 @@ function publicationData(gid, previous, isolatedLibraries = false) {
         fromIdx: x.from != null && idx.has(x.from) ? idx.get(x.from) : null,
       })),
       shows: S.shows.filter((x) => showIds.includes(x.id)).map((x) => Object.assign({}, x, {
-        groupId: undefined, deliveryGroupId: undefined, deliveryMode: undefined,
+        groupId: undefined, deliveryGroupId: undefined, deliveryMode: undefined, ...(x.nopub ? {nopub:undefined} : {}),
         absent: (x.absent || []).map((mid) => (member(mid) || {}).name).filter(Boolean),
       })),
       gsubs: (() => {
@@ -14532,7 +14569,7 @@ function publicationData(gid, previous, isolatedLibraries = false) {
 
   // この配信先へ許可された公演を全て保持する。サイズを理由に古い記録を捨てない。
   let ids = showsNewestFirst()
-    .filter((sw) => !sw.hidden && !sw.nopub)          // 公演ごとに配信しない設定
+    .filter((sw) => !sw.hidden && (!sw.nopub || sw.deliveryMode === "song"))
     .filter((sw) => S.songs.some((x) => x.showId === sw.id && destination(x) === g.id))
     .map((x) => x.id);
   let d = build(ids);
@@ -14743,7 +14780,7 @@ function publicationDiagnosticExclusions(gid) {
     const songs = S.songs.filter(so => so.showId === sw.id);
     if (showDeliveryGroupId(sw) !== gid && !songs.some(so => so.groupId === gid || so.deliveryGroupId === gid || songDeliveryGroupId(so) === gid)) continue;
     if (sw.hidden) { counts.hidden++; continue; }
-    if (sw.nopub) { counts.privateShows++; continue; }
+    if (sw.nopub && !songs.some(so => songDeliveryGroupId(so) === gid)) { counts.privateShows++; continue; }
     for (const so of songs) {
       const destination = songDeliveryGroupId(so);
       if (so.deliveryGroupId === '') counts.optedOut++;

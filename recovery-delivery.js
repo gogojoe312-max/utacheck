@@ -285,7 +285,23 @@
     };
     return changes?.length?'<div class="card"><b>手元の表示を配信済みに合わせる確認</b><p class="note">歌詞・指摘・総括・公演と曲の対応が一致することを確認しました。次のフォルダ・曲の表示名簿だけを合わせると再開できます。変更前の端末原本は保全します。</p>'+changes.map((change,i)=>'<label class="organize-field"><span><input id="rd-alignment-'+i+'" type="checkbox"> '+h(change.name)+'：以下の表示変更を確認しました。</span></label>'+ (change.fromFolder!==change.toFolder?'<p class="note">フォルダ「'+h(change.fromFolder||'未分類')+'」→「'+h(change.toFolder||'未分類')+'」</p>':'')+rosterHTML(change.rosterAdditions)).join('')+'</div>':'';
   }
-  function payloadFor(state,gid){const old=S;try{S=state;const data=copy(publicationData(gid,undefined,true));data.folderOrder=(data.folderOrder||[]).filter(name=>data.shows.some(sw=>sw.folder===name));for(const sw of data.shows)if(sw.from&&!data.shows.some(item=>item.id===sw.from))delete sw.from;if(data.alert?.to?.length)data.alert.to=[gid];return data;}finally{S=old;}}
+  function payloadFor(state,gid){
+    const old=S;
+    try{
+      S=state;
+      const routedIds=[],data=copy(publicationData(gid,undefined,true,routedIds));
+      RecoveryDeliveryScope.checkMixedRows(state,gid,data,routedIds);
+      data.folderOrder=(data.folderOrder||[]).filter(name=>data.shows.some(sw=>sw.folder===name));
+      for(const sw of data.shows)if(sw.from&&!data.shows.some(item=>item.id===sw.from))delete sw.from;
+      if(data.alert?.to?.length)data.alert.to=[gid];
+      return data;
+    }finally{S=old;}
+  }
+  function mergeOwner(target,remote,local,binding,group){
+    const ids=S.shows.filter(show=>show.deliveryMode==='song'&&!show.hidden&&!show.archive&&!show.archived&&!show.recoveredSourceShowId&&!show.recoverySource).map(show=>show.id);
+    return RecoveryDeliveryScope.mergeOwnerPublication(target,remote,local,{ids,lastKey:group.lastKey,
+      protectedIds:[...(binding.preservedShowIds||[]),...(binding.heldLocalShowIds||[])]});
+  }
   async function request(url,token,opts={},active=()=>true){
     if(!active())fail('cancelled');
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
@@ -501,7 +517,7 @@
         ||retry.baseline!==remote.digest||retry.baseline!==binding.expectedRemoteSha256||retry.receipt!==priorPendingDigest
         ||retry.tokenDigest!==await backupDigest(token)||!active()))fail('source-changed');
       if(remote.digest!==binding.expectedRemoteSha256&&!singleOwner())fail('source-changed');
-      const merged=singleOwner() ? RecoveryDeliveryScope.mergeOwnerPublication(target,remote.data,localPayload)
+      const merged=singleOwner() ? mergeOwner(target,remote.data,localPayload,binding,group)
         : RecoveryDeliveryScope.mergePublication(target,remote.data,localPayload,binding.preservedShowIds),payload=merged.payload;
       if(JSON.stringify(S)!==baseline)fail('local-changed');
       await preserveRemote(target,remote,active);
@@ -598,7 +614,7 @@
         let rebased=false,ownerMerge=null;
         if(!confirming&&includeBlocked&&singleOwner()){
           const scope=RecoveryDeliveryScope.extendForOwnedShows(S,RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId)).targets[0]);
-          ownerMerge=RecoveryDeliveryScope.mergeOwnerPublication(scope,remote.data,payloadFor(S,target.groupId));
+          ownerMerge=mergeOwner(scope,remote.data,payloadFor(S,target.groupId),target,group);
           await preserveRemote(scope,remote,active);rebased=true;
         }
         if(!ownerMerge&&!normalizedReceipt&&remote.digest!==target.pendingDigest&&remote.digest!==target.expectedRemoteSha256){

@@ -165,11 +165,73 @@ test('large destination publication retains old permitted shows and their notes'
  const before=JSON.stringify(c.S);const p=run("publicationData('ocha')");
  assert(p.shows.some(sw=>sw.id==='older-permitted'));assert(p.notes.some(n=>n.memo==='old correction'));assert(!p.shows.some(sw=>sw.id==='r'));assert.equal(JSON.stringify(c.S),before);
 });
-test('legacy private name blocks a public override in a mixed show and preserves original data',()=>{
- const {c,run}=setup();c.S.groups[2].nopub=false;c.S.songs[0].groupId='off';c.S.songs[0].deliveryGroupId='rose';c.S.shows[0].groupId='ocha';c.S.shows[0].deliveryMode='song';const before=JSON.stringify(c.S);
- assert.equal(run('songDeliveryGroupId(S.songs[0])'),'off');assert.equal(run("publicationData('rose').songs.length"),1);
+test('legacy private song stays private until the owner explicitly assigns the destination',()=>{
+ const {c,run}=setup();
+ c.S.groups[2].nopub=false;
+ Object.assign(c.S.songs[0],{groupId:'off',deliveryGroupId:'rose'});
+ Object.assign(c.S.shows[0],{groupId:'ocha',deliveryMode:'song'});
+ const before=JSON.stringify(c.S);
+ assert.equal(run('songDeliveryGroupId(S.songs[0])'),'off');
+ assert.equal(run("publicationData('rose').songs.length"),1);
  assert.throws(()=>run("publicationData('off')"),e=>e.code==='PRIVATE_PUBLICATION_BLOCKED');
- run("setSongDelivery(['a'],'rose')");assert.equal(JSON.stringify(c.S),before);
+ assert.equal(JSON.stringify(c.S),before);
+ run("setSongDelivery(['a'],'rose')");
+ assert.equal(run('songDeliveryGroupId(S.songs[0])'),'rose');
+ assert.equal(run("publicationData('rose').notes[0].memo"),'指摘A');
+ assert.equal(run("publicationData('ocha').songs.length"),0);
+});
+
+for (const [description,show] of [
+ ['private default group',{groupId:'off'}],
+ ['disabled show in a public group',{groupId:'ocha',nopub:1}],
+]) {
+ test('explicit song destinations in a '+description+' survive reload and leave all other songs private',()=>{
+  const {c,run}=setup();
+  const performance=c.S.shows[0];
+  Object.assign(performance,show);
+  Object.assign(c.S.songs[1],{showId:'o',groupId:'rose',deliveryGroupId:'rose'});
+  c.S.songs.push({...c.S.songs[0],id:'third',title:'未選択曲',groupId:'ocha',deliveryGroupId:'ocha'});
+  c.S.notes.push({showId:'o',songId:'third',memberIds:[],tags:[],lineIdx:0,memo:'未選択曲の指摘'});
+  c.S.memos['o|third']='未選択曲の総括';
+  const contents=()=>JSON.stringify([c.S.notes,c.S.memos,c.S.songs.map(x=>[x.id,x.title,x.lines])]);
+  const original=contents();
+  const packet=group=>run("publicationData('"+group+"')");
+  const titles=group=>{
+   const data=packet(group);
+   return Array.from(data.songs,song=>data.lib[song.libIdx].title);
+  };
+  assert.deepEqual(titles('rose'),[]);assert.deepEqual(titles('ocha'),[]);
+  run("setSongDelivery(['a'],'rose')");
+  assert.equal(performance.groupId,show.groupId);assert.equal(performance.nopub,show.nopub);
+  assert.deepEqual(titles('rose'),['曲A']);assert.deepEqual(titles('ocha'),[]);
+  assert.deepEqual(Array.from(packet('rose').notes,n=>n.memo),['指摘A']);
+  assert(!JSON.stringify(packet('rose')).includes('未選択曲'));
+  run("setSongDelivery(['b'],'ocha')");
+  c.S=JSON.parse(JSON.stringify(c.S));
+  assert.equal(run('songDeliveryGroupId(S.songs[0])'),'rose');
+  assert.equal(run('songDeliveryGroupId(S.songs[1])'),'ocha');
+  assert.deepEqual(titles('rose'),['曲A']);assert.deepEqual(titles('ocha'),['曲B']);
+  assert(!JSON.stringify(packet('ocha')).includes('未選択曲'));
+  run("setSongDelivery(['a'],'ocha')");
+  assert.deepEqual(titles('rose'),[]);assert.deepEqual(titles('ocha'),['曲A','曲B']);
+  run("setSongDelivery(['a'],'off');setSongDelivery(['b'],'')");
+  assert.deepEqual(titles('rose'),[]);assert.deepEqual(titles('ocha'),[]);
+  assert.equal(contents(),original);
+ });
+}
+
+test('song selection cannot publish on behalf of a viewer or target a missing group or archived recovery material',()=>{
+ const {c,run}=setup();c.S.showId='o';
+ const original=JSON.stringify(c.S);
+ run("setSongDelivery(['a'],'missing')");
+ c.VIEW=()=>true;run("setSongDelivery(['a'],'rose')");
+ assert.equal(JSON.stringify(c.S),original);
+ c.VIEW=()=>false;
+ Object.assign(c.S.shows[0],{hidden:true,recoverySource:'original-workbooks'});
+ const privateState=JSON.stringify(c.S);
+ run("setSongDelivery(['a'],'rose')");
+ assert.equal(JSON.stringify(c.S),privateState);
+ assert.deepEqual(Array.from(run("publicationData('rose').songs"),so=>so.showId),['r']);
 });
 test('private show cannot escape through group switch, whole-show override or mixed-song mode',()=>{
  const {c,run}=setup();c.S.shows[0].groupId='off';c.S.shows[0].deliveryGroupId='ocha';c.S.showId='o';
@@ -179,11 +241,12 @@ test('navigation group order and Rosy display preserve stored names and IDs',()=
  const {c,run}=setup();c.S.groups.reverse();c.S.groups.find(g=>g.id==='rose').name='Rosie';const before=JSON.stringify(c.S);
  assert.deepEqual(Array.from(run('liveGroups()'),g=>g.id),['ocha','rose','off']);assert.equal(run("groupDisplayName(S.groups.find(g=>g.id==='rose'))"),'Rosy');assert.equal(JSON.stringify(c.S),before);
 });
-test('legacy private overrides survive whole-show group changes and clearing a private song target',()=>{
+test('legacy private overrides survive whole-show group changes and explicitly opting out the song',()=>{
  const {c,run}=setup();c.S.groups[2].nopub=false;c.S.showId='o';c.S.shows[0].groupId='ocha';c.S.songs[0].deliveryGroupId='off';
  run("setCurrentShowGroup('rose')");assert.equal(c.S.songs[0].deliveryGroupId,'off');assert.equal(run("publicationData('rose').songs.length"),1);
  run("setShowDelivery('o','ocha')");assert.equal(c.S.songs[0].deliveryGroupId,'off');
- const before=JSON.stringify(c.S.songs);run("setSongDelivery(['a'],'')");assert.equal(JSON.stringify(c.S.songs),before);
+ run("setSongDelivery(['a'],'')");assert.equal(run('songDeliveryGroupId(S.songs[0])'),'');
+ assert.equal(run("publicationData('ocha').songs.length"),0);assert.equal(run("publicationData('rose').songs.length"),1);
 });
 test('private folder metadata and mismatched private-show annotations never enter a public payload',()=>{
  const {c,run}=setup();c.S.shows[0].folder='public folder';c.S.shows.push({id:'private-show',name:'private show',groupId:'off',nopub:true,folder:'PRIVATE FOLDER'});c.S.folderOrder=['PRIVATE FOLDER','public folder'];

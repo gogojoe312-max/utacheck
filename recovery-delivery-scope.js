@@ -358,6 +358,34 @@
     if(scope.showIds.length!==scope.sourceShowIds.length)fail('target-invalid');
     return scope;
   }
+  const privateGroup=g=>!!g&&(!!g.nopub||String(g.name||'').normalize('NFKC').replace(/\s/g,'')==='配信しない');
+  const nativeMixed=show=>show.deliveryMode==='song'&&!excluded(show)&&!show.recoveredSourceShowId&&!show.recoverySource;
+  // Include an empty set as well so a later move can withdraw the last song.
+  function mixedRoutes(state,gid){
+    const result=new Map(),group=new Map(state.groups.map(g=>[g.id,g]));
+    for(const show of state.shows)if(nativeMixed(show))result.set(show.id,{show,songs:new Set()});
+    if(!result.size||!group.has(gid)||privateGroup(group.get(gid)))return result;
+    for(const song of state.songs){
+      const entry=result.get(song.showId);
+      if(!entry || excluded(song)||song.recoveredFromOriginalExcel||song.deliveryGroupId==='')continue;
+      const show=entry.show;
+      const marked=song.memberDeliveryOverride===true&&song.deliveryGroupId===gid&&song.groupId===gid;
+      if(!marked&&(show.nopub||[show.groupId,show.deliveryGroupId,song.groupId,song.deliveryGroupId].some(id=>privateGroup(group.get(id)))))continue;
+      if((group.has(song.deliveryGroupId)?song.deliveryGroupId:song.groupId)===gid)entry.songs.add(song.id);
+    }
+    return result;
+  }
+  // Wire song indexes have no editor ID. The serializer supplies its source ID
+  // list separately so duplicate titles/lyrics cannot authorize a private sibling.
+  function checkMixedRows(state,gid,payload,routedIds){
+    const routes=mixedRoutes(state,gid);
+    if(!routes.size)return;
+    for(const [index,row] of payload.songs.entries()){
+      const entry=routes.get(row.showId);
+      if(entry&&!entry.songs.delete(routedIds[index]))fail('mixed-song-route-mismatch');
+    }
+    for(const entry of routes.values())if(entry.songs.size)fail('mixed-song-route-mismatch');
+  }
   // Normal owner-created performances may extend an already bound group's payload.
   // Existing recovered identities, destinations and held remote content stay fixed.
   function implementationExtend(state,target){
@@ -368,7 +396,12 @@
     if(!group||group.nopub||group.name!==scope.groupName||group.gistId!==scope.gistId||group.src!==scope.src)fail('existing-destination-conflict');
     const existing=new Set(scope.showIds),byShow=new Map();
     for(const song of songs.values()){if(!byShow.has(song.showId))byShow.set(song.showId,[]);byShow.get(song.showId).push(song);}
+    const mixed=mixedRoutes(next,scope.groupId);
     for(const show of shows.values()){
+      if(mixed.has(show.id)){
+        if(mixed.get(show.id).songs.size&&!existing.has(show.id)){scope.showIds.push(show.id);scope.sourceShowIds.push(show.id);existing.add(show.id);}
+        continue;
+      }
       if(existing.has(show.id)||excluded(show)||show.nopub||show.recoveredSourceShowId||show.recoverySource||show.groupId!==scope.groupId)continue;
       if(show.deliveryMode&&show.deliveryMode!=='show')continue;
       if(own(show,'deliveryGroupId')&&show.deliveryGroupId!=null&&show.deliveryGroupId!==scope.groupId)continue;
@@ -486,7 +519,7 @@
     }
     return true;
   }
-  function implementationMerge(target,remote,local,preservedShowIds,singleOwner=false){
+  function implementationMerge(target,remote,local,preservedShowIds,singleOwner=false,previousMixed){
     const scope=validatedScope(target),prior=copy(remote,'publication'),candidate=copy(local,'publication');
     bytes(prior,MAX_PUBLICATION_BYTES);bytes(candidate,MAX_PUBLICATION_BYTES);
     const sourceId=show=>show.recoveredSourceShowId||show.id;
@@ -513,8 +546,34 @@
       // This installation has one editor. Its verified bound source shows use
       // the phone's current content; other remote shows remain intact.
       const owned=new Set(scope.sourceShowIds);
-      protectedIds=prior.shows.filter(show=>!owned.has(sourceId(show))).map(show=>show.id);
-      for(const show of prior.shows)if(owned.has(sourceId(show)))equivalentIds.add(show.id);
+      const mixed=new Set(previousMixed?.ids||[]),withdrawn=new Set();
+      if(prior.shows.some(show=>mixed.has(show.id))){
+        // Only this destination's previous confirmed local projection proves a
+        // shortened set belongs to this editor. Preserve an unknown richer copy.
+        let before=new Map();
+        const libraries=new Map(),current=canonicalShows(prior,libraries);
+        try{
+          const saved=copy(JSON.parse(previousMixed.lastKey),'publication');
+          bytes(saved,MAX_PUBLICATION_BYTES);validatePublication(saved,snapshotScope(saved),true);
+          before=canonicalShows(saved,libraries);
+        }catch(_){ /* No comparable receipt for an existing remote projection. */ }
+        const protectedBefore=new Set(previousMixed.protectedIds||[]);
+        for(const show of prior.shows){
+          if(!mixed.has(show.id))continue;
+          const id=show.id;
+          if(sourceId(show)!==id||protectedBefore.has(id)||!before.has(id)||before.get(id)!==current.get(id)){
+            owned.delete(sourceId(show));continue;
+          }
+          if(!owned.has(id)){
+            // A protected performance may depend on the old song order/parent.
+            const referenced=prior.shows.some(s=>s.id!==id&&s.from===id)
+              ||prior.songs.some(s=>s.showId!==id&&s.fromIdx!=null&&prior.songs[s.fromIdx]?.showId===id);
+            if(!referenced)withdrawn.add(id);
+          }
+        }
+      }
+      protectedIds=prior.shows.filter(show=>!owned.has(sourceId(show))&&!withdrawn.has(show.id)).map(show=>show.id);
+      for(const show of prior.shows)if(owned.has(sourceId(show))||withdrawn.has(show.id))equivalentIds.add(show.id);
     }else if(preservedShowIds===undefined){
       const libraryIdentities=new Map(),remoteContent=canonicalShows(prior,libraryIdentities),localContent=canonicalShows(candidate,libraryIdentities);
       protectedIds=[];
@@ -664,7 +723,7 @@
       equivalentRemoteShowIds:[...equivalentIds]};
   }
   function guarded(fn,args){try{return fn(...args);}catch(error){if(failures.has(error))throw error;fail('unsafe-data');}}
-  const api=Object.freeze({mergeOwnerPublication:(target,remote,local)=>guarded(implementationMerge,[target,remote,local,undefined,true]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
+  const api=Object.freeze({checkMixedRows:(...args)=>guarded(checkMixedRows,args),mergeOwnerPublication:(target,remote,local,previousMixed)=>guarded(implementationMerge,[target,remote,local,undefined,true,previousMixed]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   root.RecoveryDeliveryScope=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

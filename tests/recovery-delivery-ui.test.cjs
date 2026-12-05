@@ -332,7 +332,7 @@ test('a newly authored same-group performance extends only the existing bound pa
  assert.equal(JSON.stringify([f.c.S.shows,f.c.S.songs,f.c.S.notes]),before);assert.equal(f.c.S.recoveryDelivery.targets[0].status,'ready');
  assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');assert.equal(JSON.parse(f.remote()).shows.filter(show=>show.id==='new-reny').length,1);
 });
-test('new-performance scope rejects private, other-group, recovered, hidden, rerouted and ambiguous material',async()=>{
+test('new-performance scope accepts a normal legacy mixed destination and excludes ineligible material',async()=>{
  for(const variant of ['private','other','recovered','hidden','mixed','rerouted','private-song','destination','duplicate']){
   const f=await fixture(),plan=Scope.plan(f.c.S,f.packet);f.c.S=plan.state;
   const show={id:'new-reny',name:'New',groupId:'g'},song={...clone(f.c.S.songs[0]),id:'new-song',showId:'new-reny'};
@@ -342,7 +342,7 @@ test('new-performance scope rejects private, other-group, recovered, hidden, rer
   if(variant==='mixed')show.deliveryMode='song';if(variant==='rerouted')show.deliveryGroupId='other';if(variant==='private-song')song.groupId='private';if(variant==='destination')f.c.S.groups[0].gistId='c'.repeat(32);if(variant==='duplicate')show.id='show';
   const before=JSON.stringify(f.c.S);
   if(['private-song','destination','duplicate'].includes(variant))assert.throws(()=>Scope.extendForOwnedShows(f.c.S,plan.targets[0]));
-  else assert.deepEqual(Scope.extendForOwnedShows(f.c.S,plan.targets[0]).showIds,['show']);
+  else assert.deepEqual(Scope.extendForOwnedShows(f.c.S,plan.targets[0]).showIds,variant==='mixed'?['show','new-reny']:['show']);
   assert.equal(JSON.stringify(f.c.S),before);assert.equal(f.patches(),0);
  }
 });
@@ -801,4 +801,36 @@ test('an authenticated reformatted exact receipt clears even the old uncertain l
  assert.equal(await f.c.RecoveryDelivery.reconcilePending({receiptsOnly:true}),true);
  assert.equal(f.patches(),1);assert.equal(binding.status,'ready');assert.equal(binding.expectedRemoteSha256,sha(formatted));
  assert.equal(f.c.RecoveryDelivery.pending('g'),false);
+});
+
+test('single-owner recovery sends only explicitly chosen private-show songs, updates the subset and withdraws the last song',async()=>{
+ for(const remoteEdited of [false,true]){
+  const f=await fixture(),plan=Scope.plan(f.c.S,f.packet);f.c.S=plan.state;
+  const state=f.c.S,binding={...clone(plan.targets[0]),status:'ready',preservedShowIds:[],heldLocalShowIds:[],managedLocalShowIds:['show']};
+  state.recoveryDelivery={version:2,targets:[binding]};state.ghToken='SYNTHETIC_TOKEN';state.deliveryOwnerDeviceId=state.deviceId;
+  state.groups.push({id:'private',name:'配信しない',nopub:true});
+  state.shows.push({id:'recital',name:'Workshop',groupId:'private',deliveryMode:'song',nopub:true});
+  for(const [id,visible] of [['unselected',false],['first',true],['second',true]]){
+   const song={...clone(state.songs[0]),id,showId:'recital',title:'Repeated title',groupId:visible?'g':'private',deliveryGroupId:visible?'g':'private'};
+   if(visible)song.memberDeliveryOverride=true;
+   state.songs.push(song);
+   state.notes.push({...clone(state.notes[0]),id:'note-'+id,songId:id,showId:'recital',memo:id});
+  }
+  const assertProjection=expected=>{
+   const wire=JSON.parse(f.remote());
+   assert.equal(wire.shows.filter(sw=>sw.id==='recital').length,expected.length?1:0);
+   assert.equal(wire.songs.filter(song=>song.showId==='recital').length,expected.length);
+   assert.deepEqual(wire.notes.filter(note=>note.showId==='recital').map(note=>note.memo),expected);
+   assert(wire.notes.some(note=>note.memo==='Correction'));assert(!JSON.stringify(wire).includes('memberDeliveryOverride'));
+   for(const note of wire.notes)assert.equal(wire.songs[note.songIdx].showId,note.showId);
+  };
+  assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');assertProjection(['first','second']);
+  const withdraw=id=>Object.assign(state.songs.find(song=>song.id===id),{groupId:'',deliveryGroupId:'',memberDeliveryOverride:true});
+  withdraw('first');assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');assertProjection(['second']);
+  if(remoteEdited){
+   const updated=JSON.parse(f.remote());updated.notes.find(note=>note.showId==='recital').memo='Other saved edition';f.setRemote(JSON.stringify(updated));
+  }
+  withdraw('second');assert.equal(await f.c.RecoveryDelivery.push('g',true),'sent');assertProjection(remoteEdited?['Other saved edition']:[]);
+  assert.equal(state.notes.filter(note=>note.showId==='recital').length,3);
+ }
 });

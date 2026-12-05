@@ -885,3 +885,18 @@ test('explicitly shared prepared shows retain their date and workbook arrangemen
  delete local.shows[0].date;local.lib[0].preparedOriginalSha256='a'.repeat(64);
  fails('payload-publication-invalid',()=>API.mergeOwnerPublication(s,remote,local));
 });
+
+test('mixed recovery scopes verify exact serialized source song IDs even when two rows have identical title and lyrics',()=>{
+ const plan=API.plan(state(),packet()),s=plan.state,scope=plan.targets[0];
+ s.groups.push({id:'PRIVATE',name:'配信しない'});
+ s.shows.push({id:'RECITAL',name:'Workshop',groupId:'PRIVATE',deliveryMode:'song',nopub:true});
+ for(const [id,marker] of [['CHOSEN',true],['OLDER_DEFAULT',false],['HIDDEN',true]]){
+  s.songs.push({id,showId:'RECITAL',groupId:'GROUP',deliveryGroupId:'GROUP',memberDeliveryOverride:marker,hidden:id==='HIDDEN',title:'Identical',lines:[{t:'Identical'}]});
+ }
+ assert(API.extendForOwnedShows(s,scope).showIds.includes('RECITAL'));
+ const payload={songs:[{showId:'RECITAL'}]};
+ assert.doesNotThrow(()=>API.checkMixedRows(s,'GROUP',payload,['CHOSEN']));
+ for(const wrong of ['OLDER_DEFAULT','HIDDEN','UNKNOWN'])fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,'GROUP',payload,[wrong]));
+ fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,'GROUP',{songs:[]},[]));
+ fails('mixed-song-route-mismatch',()=>API.checkMixedRows(s,'GROUP',{songs:payload.songs.concat(payload.songs)},['CHOSEN','CHOSEN']));
+});
