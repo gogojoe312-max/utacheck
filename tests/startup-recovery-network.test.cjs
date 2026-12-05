@@ -83,6 +83,7 @@ function fixture(extra = {}) {
     AbortController, AbortSignal, URL, TextDecoder, TextEncoder, Date, Promise, Error, TypeError,
     ...extra,
   });
+  vm.runInContext(sourceBlock('let memberReadSequence =', 'async function fetchSetlist'), c);
   for (const name of ['startupCanCommunicate', 'recordingInboxCanWrite', 'recordingInboxAssertWriter',
     'recordingInboxAdmitWriter', 'enterRecordingInboxEditor']) vm.runInContext(functionSource(name), c);
   const before = JSON.stringify(c.S);
