@@ -2,6 +2,14 @@
 "use strict";
 // A failed or unfinished startup must never write an empty replacement state.
 let startupPhase = 'loading';
+const initialMemberEntry = typeof MemberLinkSession !== 'undefined' && typeof location !== 'undefined'
+  ? MemberLinkSession.parse(location.hash) : null;
+let isolatedMemberSession = null, memberCacheTimer = null, rememberMemberHome = false;
+const memberHomeKey = 'utacheck.member-home:v1';
+function memberReaderActive() {
+  return startupPhase === 'member' && !!isolatedMemberSession;
+}
+function memberUIAvailable() { return memberReaderActive() || recordingInboxCanWrite(); }
 let startupRecoveryNetworkHold=true,startupRecoverySourceKind='',startupOriginalSnapshotRaw=null,startupRecoveryExcelSummary=null,startupRecoveryRestoredView=false;
 function startupCanCommunicate(){return recordingInboxCanWrite()&&!startupRecoveryNetworkHold;}
 function startupRecoveryCanAct(){return startupPhase==='blocked'&&!document.hidden&&!recordingInboxStale&&(!recordingInboxProfileRequired||!!recordingInboxOwner?.canWrite);}
@@ -35,8 +43,9 @@ function recordingInboxStorageSet(key, value) { recordingInboxAssertWriter(); re
 function recordingInboxStorageRemove(key) { recordingInboxAssertWriter(); return localStorage.removeItem(key); }
 function recordingInboxBeforeBoot() { return recordingInboxProfileRequired ? recordingInboxBootReady : Promise.resolve(true); }
 function recordingInboxOwnerUI() {
-  const denied = recordingInboxStale || (recordingInboxProfileRequired && !recordingInboxOwner?.canWrite), appElement = document.getElementById('app');
-  if (appElement) appElement.inert = !recordingInboxCanWrite();
+  const memberOpening = memberReaderActive() || (startupPhase === 'loading' && initialMemberEntry);
+  const denied = !memberOpening && (recordingInboxStale || (recordingInboxProfileRequired && !recordingInboxOwner?.canWrite)), appElement = document.getElementById('app');
+  if (appElement) appElement.inert = !memberUIAvailable();
   let notice = document.getElementById('recording-inbox-readonly');
   if (!denied) { if (notice) notice.remove(); return; }
   const checking = !recordingInboxStale && (!recordingInboxOwner || ['pending','reloading'].includes(recordingInboxOwner.status));
@@ -63,6 +72,7 @@ async function recordingInboxDenyAndDrain() {
 // No pagehide release: the app's existing handler starts an asynchronous save.
 // Browser context destruction releases its lifetime lock only after this context ends.
 window.addEventListener('storage', event => {
+  if (memberReaderActive()) return;
   if (event.key === null || [recordingInboxEnrollmentKey, recordingInboxWriterKey].includes(event.key)) {
     recordingInboxProfileRequired = true;
     void recordingInboxDenyAndDrain();
@@ -73,7 +83,7 @@ for (const type of ['click','input','change','keydown','submit','pointerdown','d
   if(type==='click'&&originalBackup&&startupPhase==='ready'){
     event.preventDefault();event.stopImmediatePropagation();if(!originalBackup.disabled)void recoveryInspectOriginalBackup();return;
   }
-  if (recordingInboxCanWrite() || event.target.closest?.('[data-inbox-owner-reload]')) return;
+  if (recordingInboxCanWrite() || (typeof memberReaderActive === 'function' && memberReaderActive()) || event.target.closest?.('[data-inbox-owner-reload]')) return;
   const fileControl=event.target.closest?.('#startup-file-input,#startup-file-password,#startup-file-label,#startup-file-visibility,#startup-file-check,#startup-file-cancel,#startup-file-restore');
   if(startupPhase==='blocked'&&fileControl?.closest?.('#startup-protection')){
     event.stopImmediatePropagation();
@@ -118,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.96";
+const APP_VER = "16.41.58.97";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1072,6 +1082,45 @@ function startupHasWork(value) {
   return ['songs','rsongs','notes','pubNotes','trash'].some(key => value[key]?.length)
     || !!value.plan?.slots?.length || ['memos','staffMemos','draws','recs'].some(key => Object.keys(value[key] || {}).length);
 }
+function savedMemberEntry(snapshot) {
+  if (!snapshot || !Array.isArray(snapshot.slots) || snapshot.slots.length !== 2 ||
+      !Array.isArray(snapshot.broken) || snapshot.broken.length) return null;
+  const texts = [];
+  for (const slot of snapshot.slots) {
+    if (slot?.present === false) continue;
+    const value = slot?.value;
+    if (slot?.present !== true || typeof value?.txt !== 'string' ||
+        [value.seq, value.at].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))) return null;
+    texts.push(value.txt);
+  }
+  if (snapshot.legacy !== null) texts.push(snapshot.legacy);
+  let src = '', key;
+  const source = value => {
+    if (typeof value !== 'string') return '';
+    const match = /^https:\/\/gist\.githubusercontent\.com\/([A-Za-z0-9_-]+)\/([0-9a-f]{5,40})\/raw\/(?:[0-9a-f]{6,40}\/)?utacheck\.json$/i.exec(value);
+    return match && match[0] === value ? 'https://gist.githubusercontent.com/' + match[1].toLowerCase() + '/' + match[2].toLowerCase() + '/raw/utacheck.json' : '';
+  };
+  try {
+    for (const text of new Set(texts)) {
+      if (typeof text !== 'string') return null;
+      const state = JSON.parse(text);
+      if (state?.viewer !== true) return null;
+      validateStartupState(state);
+      if (['ghToken','gistId','bkGistId','bkKey','editPass','deliveryOwnerDeviceId','recoveryDelivery'].some(field => state[field]) ||
+          (state.groups || []).some(g => g.gistId || g.lastKey || g.publishKeyPending) ||
+          ['notes','rsongs','trash'].some(field => state[field]?.length) || state.plan?.slots?.length ||
+          ['staffMemos','recs','draws','recoveredShowSources'].some(field => Object.keys(state[field] || {}).length)) return null;
+      const link = source(state.linkSrc), selected = source(state.src), route = link || selected;
+      if (!route || state.linkSrc && !link || state.src && !selected ||
+          link && selected && link !== selected || src && src !== route ||
+          (state.groups || []).some(group => group.src && source(group.src) !== route)) return null;
+      src = route;
+      const candidate = selected === route && typeof state.key === 'string' ? state.key : '';
+      key = key === undefined || key === candidate ? candidate : '';
+    }
+  } catch (_) { return null; }
+  return src ? {src, key:key || ''} : null;
+}
 function startupCandidate(snapshot) {
   const candidates = [];
   for (const slot of snapshot.slots) {
@@ -1214,17 +1263,31 @@ let touched = false;     // 読み込みの前に、こちらで何か触った�
 async function load() {
   if (startupPhase !== 'loading') return false;
   const original = S;
+  let entry = typeof initialMemberEntry !== 'undefined' ? initialMemberEntry : null;
+  let snapshot, recoveryHold;
   try {
+    if (entry && (!entry.src || recordingInboxProfileRequired)) return beginMemberSession(entry);
     startupSetStage('read-storage');
-    const snapshot = await readStartupStorage();
+    snapshot = entry ? await memberStartupRead(readStartupStorage()) : await readStartupStorage();
     startupOriginalSnapshotRaw=JSON.stringify({slots:snapshot.slots,legacy:snapshot.legacy});
-    const recoveryHold=await idbGet('recovery:network-hold:v1');
+    recoveryHold=entry ? await memberStartupRead(idbGet('recovery:network-hold:v1')) : await idbGet('recovery:network-hold:v1');
+    if (entry && recoveryHold !== undefined) return beginMemberSession(entry);
+    const emptyEditor = recoveryHold === undefined && snapshot.legacy === null && !snapshot.broken.length &&
+      snapshot.slots.every(slot => !slot.present);
+    if (emptyEditor && typeof MemberLinkSession !== 'undefined' && !recordingInboxProfileRequired) {
+      if (!entry && !location.hash && !location.search) {
+        try { entry = MemberLinkSession.parse(localStorage.getItem(memberHomeKey)); } catch (_) {}
+      }
+      if (entry?.src) return beginMemberSession(entry,true);
+    }
     startupRecoveryNetworkHold=recoveryHold!==undefined;
     startupRecoverySourceKind=['local-publication','local-excel','cloud-backup','cloud-publication'].includes(recoveryHold?.sourceKind)?recoveryHold.sourceKind:'';
     startupRecoveryExcelSummary=recoveryHold?.sourceKind==='local-excel'&&Number.isSafeInteger(recoveryHold.excelSummary?.read)&&recoveryHold.excelSummary.read>=0
       &&Number.isSafeInteger(recoveryHold.excelSummary?.total)&&recoveryHold.excelSummary.total>=recoveryHold.excelSummary.read?recoveryHold.excelSummary:null;
     startupSetStage('select-state');
     const candidate = startupCandidate(snapshot);
+    if (entry && (candidate.state.viewer !== true || candidate.state.ghToken || candidate.state.bkGistId ||
+        candidate.state.groups.some(g => g.gistId))) return beginMemberSession(entry);
     startupRecoveryRestoredView=recoveryHold?.sourceKind==='cloud-publication'&&candidate.seq===recoveryHold.seq;
     // The first reopen must verify the workbook sources even if the previous
     // page closed between the atomic commit and its final reread. Later local
@@ -1244,7 +1307,8 @@ async function load() {
     startupSetStage('validate-state');
     validateStartupState(S);
     startupSetStage('preserve-copy'); startupDiagnostic.preservation = 'attempting';
-    await preserveStartupStorage(snapshot);
+    if (entry) await memberStartupRead(preserveStartupStorage(snapshot));
+    else await preserveStartupStorage(snapshot);
     startupDiagnostic.preservation = 'succeeded'; startupSetStage('verify-startup');
     if (recordingInboxStale || (recordingInboxProfileRequired && !recordingInboxOwner?.canWrite)
         || startupPhase !== 'loading' || localStorage.getItem(KEY) !== snapshot.legacy) throw new Error('startup-changed');
@@ -1256,6 +1320,11 @@ async function load() {
     if (startupDiagnostic.preservation === 'attempting') startupDiagnostic.preservation = 'failed';
     startupRecordFailure(error);
     S = original;
+    // A home-screen launch can lose its fragment. Only a consistent saved
+    // viewer identity may recover that route without an explicit link.
+    if (!entry && snapshot && !recoveryHold && typeof MemberLinkSession !== 'undefined' &&
+        !recordingInboxProfileRequired && !location.hash && !location.search) entry = savedMemberEntry(snapshot);
+    if (entry) return beginMemberSession(entry);
     blockStartup();
     return false;
   }
@@ -1761,7 +1830,8 @@ function rememberViewSelection() {
   const saved = {version: 1, showId: S.showId || "", groupId: S.groupId || "", showFilter: U.showFilter || ""};
   viewSelections.set(viewSelectionKey(), saved);
   try {
-    recordingInboxStorageSet(viewSelectionKey(), JSON.stringify(saved));
+    if (typeof memberReaderActive === 'function' && memberReaderActive()) localStorage.setItem(viewSelectionKey(), JSON.stringify(saved));
+    else recordingInboxStorageSet(viewSelectionKey(), JSON.stringify(saved));
   } catch (_) { /* The normal state save remains available when storage is blocked. */ }
 }
 function restoreViewSelection(previousShowId = S.showId, initial = false) {
@@ -2674,7 +2744,63 @@ function incomingMemberSource() {
     return latestRaw(text.startsWith("{") ? JSON.parse(text).src || "" : text);
   } catch (_) { return ""; }
 }
+// An explicit member link can still read its own publication if the editor
+// store is unavailable. The editor's write gate stays closed in this session.
+function saveMemberCache() {
+  clearTimeout(memberCacheTimer);
+  memberCacheTimer = null;
+  if (!memberReaderActive() || !isolatedMemberSession.save(S) || !rememberMemberHome) return;
+  // Only an originally empty editor store may use this source for a home-screen launch.
+  // Persist the link without its passphrase, after a successful member cache save.
+  try { localStorage.setItem(memberHomeKey, '#g=' + b64e(new TextEncoder().encode(JSON.stringify({src:S.linkSrc})))); }
+  catch (_) { /* The link still works in memory. */ }
+}
+function beginMemberSession(entry, home = rememberMemberHome) {
+  if (memberReaderActive()) saveMemberCache();
+  let storage;
+  try { storage = window.localStorage; } catch (_) { /* Memory-only browser. */ }
+  const link = {...entry, src:latestRaw(entry.src)};
+  isolatedMemberSession = MemberLinkSession.open(link, {...S0,deviceId:uid()+uid()}, storage);
+  rememberMemberHome = home;
+  startupOriginalSnapshotRaw = null;
+  const viewer = isolatedMemberSession.state;
+  S = viewer;
+  startupPhase = 'member';
+  startupRecoveryNetworkHold = true;
+  memberLinkTransition = link.src && !viewer.songs.length ? {src:link.src, error:""} : null;
+  askedKey = false; syncBackoff = 0;
+  Object.assign(U, {view:"summary", mode:"member", allShows:false, songIdx:0, memberShowChosen:false,
+    memberName:"", memberScope:"", sumOpen:"", menu:null, sheet:null, picker:false, overview:false,
+    summaryReturn:null, lyricTarget:null, showFilter:""});
+  restoreViewerMember();
+  recordingInboxOwnerUI();
+  return true;
+}
+async function receiveMemberEntry() {
+  const state = S;
+  if (memberLinkTransition) memberLinkTransition.error = "";
+  if (state.linkSrc) keepLinkInURL();
+  render(true);
+  if (!state.linkSrc) return false;
+  await syncSetlist(false);
+  if (state !== S || memberLinkTransition) return false;
+  if (U.view === "live" && !U.memberShowChosen) { U.view = "summary"; U.mode = "member"; render(true); }
+  return true;
+}
+// A blocked IndexedDB upgrade in an embedded browser need not delay the
+// read-only link. A late database read has no authority to replace the session.
+async function memberStartupRead(read) {
+  let timer;
+  try {
+    return await Promise.race([read, new Promise((_,reject) => {
+      timer=setTimeout(() => reject(new Error("member-storage-timeout")), 1500);
+    })]);
+  } finally { clearTimeout(timer); }
+}
 function memberLinkScreen() {
+  if (typeof memberReaderActive === 'function' && memberReaderActive() && !S.linkSrc) {
+    return '<div class="hd"><b>指摘</b></div><p class="card" data-member-link-invalid role="alert">メンバー用リンクを読み取れませんでした。共有されたリンクを開き直してください。</p>';
+  }
   if (preview || S.groups.some(g => g.gistId)) return "";
   const source = incomingMemberSource();
   if (!source) { memberLinkTransition = null; return ""; }
@@ -2758,6 +2884,12 @@ async function flushSave() {
   if (saveDirty || savePend != null) await flushSave();
 }
 function save() {
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) {
+    stateRevision++;
+    clearTimeout(memberCacheTimer);
+    memberCacheTimer = setTimeout(saveMemberCache, 120);
+    return;
+  }
   if (!recordingInboxCanWrite()) { saveErr = true; return false; }
   if (preview) return;
   if (typeof reconcileNewAbsenceSongs === "function") reconcileNewAbsenceSongs();
@@ -2781,6 +2913,7 @@ function save() {
 }
 // 画面を閉じる時など、待たずに書き切る
 async function saveNow() {
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) { saveMemberCache(); return; }
   clearTimeout(saveTimer);
   // 復元直後の再読み込みは、進行中の書き込みと後続分の完了を待つ。
   while (saving) await new Promise(resolve => setTimeout(resolve, 10));
@@ -4397,8 +4530,8 @@ async function keepAwake() {
   } catch (e) { /* 対応していない端末では何もしない */ }
 }
 document.addEventListener("visibilitychange", () => {
-  if (!recordingInboxCanWrite()) return;
-  if (document.hidden) { if (VIEW()) markRead(song()); return; }
+  if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
+  if (document.hidden) { if (VIEW()) markRead(song()); if (memberReaderActive()) saveMemberCache(); return; }
   keepAwake();
   // ホーム画面から開き直した時に、待たずに最新を取りに行く
   if (S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
@@ -4408,7 +4541,7 @@ document.addEventListener("visibilitychange", () => {
 });
 // どこかで例外が出ても、真っ白のままにしない
 function showFatal(msg, error) {
-  if (startupPhase !== 'ready') { startupRecordFailure(error,'script'); blockStartup(); return; }
+  if (startupPhase !== 'ready' && startupPhase !== 'member') { startupRecordFailure(error,'script'); blockStartup(); return; }
   try {
     document.body.innerHTML = `<div style="padding:40px 24px;color:#EDEDED;font:15px/1.7 -apple-system,sans-serif">
       <div style="font-size:17px;font-weight:700;margin-bottom:12px">うまく開けませんでした</div>
@@ -4427,7 +4560,7 @@ window.addEventListener("unhandledrejection", (e) => {
 });
 
 window.addEventListener("pageshow", () => {
-  if (!recordingInboxCanWrite()) return;
+  if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   keepLinkInURL();
   if (S.ghToken && S.bkGistId) checkOther();
   if (S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
@@ -6500,7 +6633,7 @@ function typingNow() {
 function render(background = false) {
   if (typeof OperationProgress !== "undefined") OperationProgress.sync(U.busy);
   if (U.view !== "absent" || VIEW() || preview || absenceEditBatch && !absenceEditScopeMatches(absenceEditBatch)) resetAbsenceEditBatch();
-  if (!recordingInboxCanWrite()) return;
+  if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   const linkedScreen = memberLinkScreen();
   if (linkedScreen) {
     document.activeElement?.blur();
@@ -8242,7 +8375,10 @@ function selectViewerMember(id) {
   const m = viewerMembers().find(m => m.id === id);
   U.memberName = m ? m.name : "";
   U.sumOpen = m ? m.id : "";
-  if (!preview) { try { recordingInboxStorageSet(viewerMemberKey(), U.memberName); } catch (_) {} }
+  if (!preview) { try {
+    if (typeof memberReaderActive === 'function' && memberReaderActive()) localStorage.setItem(viewerMemberKey(), U.memberName);
+    else recordingInboxStorageSet(viewerMemberKey(), U.memberName);
+  } catch (_) {} }
   render();
 }
 function summarySongs() {
@@ -14902,7 +15038,7 @@ async function inspectPublication(gid) {
   if (publicationDiagnosticBusy) return {status:'busy'};
   if (typingNow() || U.sheet) { const report = {status:'editing'}; alert(publicationDiagnosticText(report)); return report; }
   if (preview) { const report = {status:'preview'}; alert(publicationDiagnosticText(report)); return report; }
-  const release = enterRecordingInboxEditor();
+  const release = typeof memberReaderActive === 'function' && memberReaderActive() && VIEW() ? () => {} : enterRecordingInboxEditor();
   if (!release) return {status:'readonly'};
   publicationDiagnosticBusy = true;
   const before = JSON.stringify(S), snapshot = JSON.parse(before), isMember = VIEW();
@@ -15288,7 +15424,8 @@ function hasPending() {
 
 // アプリを開いている間、自動でやりとりする
 setInterval(() => {
-  if (!recordingInboxCanWrite() || document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
+  if (document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
+  if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   if (renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || U.picker) {
     if (typeof RecoveryDelivery !== "undefined") void RecoveryDelivery.reconcilePending?.({receiptsOnly:true});
     return;
@@ -16227,14 +16364,16 @@ const srcUrl = () => latestRaw(S.src) || "./setlist.json";
 
 let syncErr = "", syncAt = 0, syncBackoff = 0, justUpdated = 0, askedKey = false;
 async function fetchSetlist() {
-  if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return null;
+  if(typeof memberReaderActive==='function' && memberReaderActive()){
+    if (!VIEW() || !S.src || S.src !== S.linkSrc) return null;
+  } else if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return null;
   const u = srcUrl();
   const state = S, key = S.key;
   const current = () => S === state && srcUrl() === u && S.key === key;
   if (!u) { syncErr = "つなぎ先がありません。接続リンクを開き直してください。"; return null; }
   const url = u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
   try {
-    const r = await fetch(url, { cache: "no-store" });
+    const r = await fetch(url, { cache: "no-store", credentials:"omit", referrerPolicy:"no-referrer" });
     if (!current()) return null;
     if (!r.ok) {
       if (r.status === 403 || r.status === 429) syncBackoff = Date.now() + 120000;
@@ -16401,8 +16540,9 @@ function applySetlist(d) {
 }
 
 async function syncSetlist(manual) {
-  if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return false;
-  const recordingInboxRelease = enterRecordingInboxEditor();
+  const reader = typeof memberReaderActive === 'function' && memberReaderActive();
+  if(!reader && typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return false;
+  const recordingInboxRelease = reader && VIEW() ? () => {} : enterRecordingInboxEditor();
   if (!recordingInboxRelease) return false;
   try {
   if (!VIEW()) return;
@@ -16442,7 +16582,11 @@ async function syncSetlist(manual) {
   }
   const receivedGroup = group();
   if (receivedGroup && !receivedGroup.gistId) receivedGroup.src = source;
-  if (!S.songs.length) { applySetlist(d); return; }
+  if (!S.songs.length) {
+    applySetlist(d);
+    if (reader && transition) { U.view = "summary"; U.mode = "member"; render(true); }
+    return;
+  }
   // 別グループの配信につながっていたら、混ざらないよう丸ごと入れ替える
   if (d.groupName && S.srcGroup && d.groupName !== S.srcGroup) {
     resetForNewSource(); applySetlist(d); return;
@@ -16762,6 +16906,7 @@ async function openEditLink(raw) {
 
 
 async function importFromLink() {
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) return receiveMemberEntry();
   if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate())return false;
   const recordingInboxRelease = enterRecordingInboxEditor();
   if (!recordingInboxRelease) return false;
@@ -16834,6 +16979,12 @@ function copyText(t, msg) {
   if (!await recordingInboxBeforeBoot()) return;
   if (await load() === false) return;
   if (document.readyState === 'loading') await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) {
+    booted = true;
+    normalStartupInitialized = true;
+    void receiveMemberEntry();
+    return;
+  }
   if (typeof window.PTLink?.cfg === 'function') window.PTLink.cfg();
   booted = true;
   if (typeof VerifiedEditBackup !== 'undefined' && !VIEW() && !preview && !S.groups.some(g => String(g.name || '').normalize('NFKC').replace(/\s/g,'') === '配信しない')) {
@@ -16855,9 +17006,23 @@ function copyText(t, msg) {
 })();
 // 指摘の画面を開いたままアプリを閉じても、書きかけのメモが消えないように記録してから保存する
 const flushSheet = () => { if (U.sheet && sheetHasInput()) { clearTimeout(sheetTimer); commitNote(); } };
-window.addEventListener("pagehide", () => { if (!recordingInboxCanWrite()) return; flushSheet(); commitFields(); save(); saveNow(); });
+window.addEventListener("pagehide", () => { if (!recordingInboxCanWrite()) {
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) saveMemberCache();
+  return;
+} flushSheet(); commitFields(); save(); saveNow(); });
 document.addEventListener("visibilitychange", () => { if (document.hidden && recordingInboxCanWrite()) { flushSheet(); commitFields(); save(); saveNow(); } });
 window.addEventListener("hashchange", () => {
+  // A browser can follow a shared link in the tab already showing diagnostics.
+  if (typeof startupPhase !== "undefined" && startupPhase === "blocked" && /^#g=/.test(location.hash)) {
+    location.reload();
+    return;
+  }
+  if (typeof memberReaderActive === 'function' && memberReaderActive()) {
+    const entry = MemberLinkSession.parse(location.hash);
+    if (!entry) { location.reload(); return; }
+    beginMemberSession(entry);
+    void receiveMemberEntry(); return;
+  }
   if (/^#g=/.test(location.hash)) { render(true); void importFromLink(); }
 });
 if ("serviceWorker" in navigator) {
@@ -16882,7 +17047,7 @@ function recordingInboxSettingsHTML() {
   return recordingInboxIntegration ? recordingInboxIntegration.settingsHTML() : '';
 }
 function setupRecordingInboxIntegration() {
-  if (typeof RecordingInbox === 'undefined') return null;
+  if (typeof initialMemberEntry !== 'undefined' && initialMemberEntry || typeof RecordingInbox === 'undefined') return null;
 /* APPEND TO app.js only after review; load recording-inbox.js BEFORE app.js. */
 let recordingInboxStatus = {status:'not-enrolled'};
 const recordingInboxGate = RecordingInbox.createGate(() =>
@@ -17005,7 +17170,7 @@ return {gate:recordingInboxGate, settingsHTML};
 try { recordingInboxIntegration = setupRecordingInboxIntegration(); } catch (_) { /* optional inbox stays unavailable */ }
 
 async function initializeRecordingInboxOwner() {
-  if (!recordingInboxProfileRequired) { recordingInboxResolveBoot(true); return; }
+  if (typeof initialMemberEntry !== 'undefined' && initialMemberEntry || !recordingInboxProfileRequired) { recordingInboxResolveBoot(true); return; }
   try {
     if (recordingInboxStale || typeof RecordingInbox === 'undefined' || typeof RecordingInboxOwnership === 'undefined' || !recordingInboxIntegration) throw new Error('Unavailable');
     const configured = localStorage.getItem(recordingInboxEnrollmentKey);
