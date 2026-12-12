@@ -129,32 +129,3 @@ test('OCHA unsent edits and unresolved OCHA warnings never become a confirmed pu
  delete f.S.recoveryDelivery.targets[0].heldLocalShowIds;f.c.publishIssues=['Group 0：通信エラー'];assert.equal(f.c.publicationStatusText('g0'),'配信に確認事項あり');
  f.c.publishIssues=[];f.c.RecoveryDelivery.canPublish=()=>false;assert.match(f.c.publicationStatusText('g0'),/未送信/);
 });
-for (const guarded of [false,true]) test('a LIVE song reports its own content and receipt with two unblocked publishers, guarded='+guarded,()=>{
- const f=fixture(['ready','ready']), {c,S}=f, calls=[];
- const desired={g0:'saved0',g1:'new1'};
- c.startupRecoveryNetworkHold=guarded;
- c.publicationData=id=>{calls.push(id);return desired[id];};
- c.payloadKey=v=>v;c.samePublicationKey=(a,b)=>a===b;c.stateRevision=3;
- c.RecoveryDelivery.pending=id=>{calls.push(id);return desired[id]!==S.groups.find(g=>g.id===id).lastKey;};
- S.groups[0].lastKey='saved0';S.groups[1].lastKey='old1';
- c.pushState='未送信';assert.equal(c.publicationStatusText('g0'),'配信内容を確認済み');
- assert.equal(c.publicationStatusText('g1'),'未送信');c.pushState='公開済 16:02';
- assert.equal(c.publicationStatusText('g1'),'未送信');
- f.status.dataset={publicationGroup:'g0'};c.renderPublishStatus();assert.equal(f.status.textContent,' ・ 配信内容を確認済み');
- assert.deepEqual(calls,['g0','g1'],'repeated lyric renders reuse the group content check');
- desired.g0='new note';c.stateRevision++;assert.equal(c.publicationStatusText('g0'),'未送信');
- S.groups[0].lastKey=desired.g0;assert.equal(c.publicationStatusText('g0'),'配信内容を確認済み');
- S.groups[0].publishKeyPending=true;assert.equal(c.publicationStatusText('g0'),'未送信');
- delete S.groups[1].gistId;assert.equal(c.publicationStatusText('g1'),'配信先未接続');
-});
-test('HTTP and uncertain results are reported on the attempted destination, including identically named groups',async()=>{
- const f=fixture(['ready','ready']),{c,S}=f;c.startupRecoveryNetworkHold=false;
- S.groups.forEach(g=>{g.name='合成グループ';g.lastKey=g.id;});
- c.publicationData=id=>id;c.payloadKey=x=>x;c.samePublicationKey=(a,b)=>a===b;
- c.gistPush=async()=>{throw Object.assign(Error('wait'),{status:429});};await c.publishOne('g1');
- assert.equal(c.publicationStatusText('g1'),'順番待ち');assert.equal(c.publicationStatusText('g0'),'配信内容を確認済み');
- c.gistPush=async()=>{throw Object.assign(Error('unknown'),{publicationUnknown:true});};await c.publishOne('g1');
- assert.match(c.publicationStatusText('g1'),/配信結果不明/);assert.equal(c.publicationStatusText('g0'),'配信内容を確認済み');
- c.gistPush=async()=> 'sent';await c.publishOne('g1');
- assert.equal(c.publicationStatusText('g1'),'配信内容を確認済み');
-});

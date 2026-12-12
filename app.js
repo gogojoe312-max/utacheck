@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.99";
+const APP_VER = "16.41.58.98";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -15205,19 +15205,16 @@ async function gistPush(gid, force) {
   return "sent";
 }
 
-// 送りすぎるとGitHubの上限に当たるので、最初の変更で予約した時刻にまとめて送る。
+// 送りすぎるとGitHubの上限に当たるので、30秒まとめてから1回だけ送る
 let lastPushAt = 0, limitedAt = "";
 function schedulePush() {
   if (!recordingInboxCanWrite()) return;
   if (!S.ghToken || !S.autoPub || !S.groups.some((g) => g.gistId)) return;
-  // Keep the earliest send and any server-requested retry deadline.
-  if (pushTimer !== null) return;
   pushState = "未送信";
+  clearTimeout(pushTimer);
+  // 短い間隔で送り続けるとGitHubに止められる。最短3秒あける。
   const wait = Math.max(8000 - (Date.now() - lastPushAt), 3000);
-  pushTimer = setTimeout(() => {
-    pushTimer = null;
-    if (S.autoPub && !document.hidden && !preview && !VIEW()) doPush(true);
-  }, wait);
+  pushTimer = setTimeout(() => { pushTimer = null; if (typeof typingNow !== "function" || !typingNow()) doPush(true); }, wait);
 }
 
 // 1つのグループにだけ送る。お知らせのように相手が決まっている時に使う。
@@ -15233,59 +15230,20 @@ function recoveryPublicationHolds() {
     return {groupId:t.groupId, unknown, sending, message:name + "：" + reason};
   });
 }
-// Keep transient transport results scoped to the actual group object and endpoint.
-const groupSendAttempts = new WeakMap();
-const groupContentChecks = new WeakMap();
-function groupHasUnsentContent(g, binding, guarded) {
-  if (g.publishKeyPending || !guarded && !g.lastKey) return true;
-  const revision = typeof stateRevision === "number" ? stateRevision : null;
-  const receipt = binding?.expectedRemoteSha256;
-  const cached = groupContentChecks.get(g);
-  if (revision !== null && cached && cached.revision === revision && cached.guarded === guarded
-      && cached.receipt === receipt && cached.lastKey === g.lastKey && cached.gistId === g.gistId && cached.src === g.src) return cached.pending;
-  const pending = guarded ? RecoveryDelivery.pending(g.id)
-    : !samePublicationKey(payloadKey(publicationData(g.id)), g.lastKey);
-  groupContentChecks.set(g,{revision,guarded,receipt,lastKey:g.lastKey,gistId:g.gistId,src:g.src,pending});
-  return pending;
-}
-async function pushGroupWithStatus(g, force) {
-  const binding = S.recoveryDelivery?.targets?.find(target => target.groupId === g.id);
-  const attempt = {gistId:g.gistId, src:g.src, label:"送信中"};
-  groupSendAttempts.set(g,attempt);
-  if (U.view === "live" && app.querySelector("[data-push-state]")?.dataset?.publicationGroup === g.id) renderPublishStatus();
-  try {
-    const result = await gistPush(g.id,force);
-    if (result === "sent" || result === "same") groupSendAttempts.delete(g);
-    else attempt.label = result === "queued" && S.autoPub ? "未送信（自動再試行）" : "未送信";
-    return result;
-  } catch (error) {
-    attempt.label = error.status === 429 ? "順番待ち"
-      : error.publicationUnknown ? "配信結果不明（設定で確認・再送信）" : "未送信（設定で原因を確認）";
-    throw error;
-  } finally {
-    // A later reconciliation can confirm a PATCH whose response never reached this device.
-    attempt.receipt = binding?.expectedRemoteSha256;
-    attempt.bindingStatus = binding?.status;
-  }
-}
 function publicationStatusText(groupId) {
   const allHolds = recoveryPublicationHolds();
   const held = groupId ? allHolds.filter(t => t.groupId === groupId) : allHolds;
-  if (groupId && !held.length) {
+  // The LIVE header describes its song's destination. Settings retains all holds.
+  if (groupId && allHolds.length && !held.length) {
     const g = S.groups.find(g => g.id === groupId);
-    if (!g?.gistId || !S.ghToken) return "配信先未接続";
-    const guarded = typeof startupRecoveryNetworkHold !== "undefined" && startupRecoveryNetworkHold;
-    const binding = guarded && S.recoveryDelivery?.targets?.find(t => t.groupId === groupId);
-    const attempt = groupSendAttempts.get(g);
-    if (attempt && attempt.gistId === g.gistId && attempt.src === g.src &&
-        (attempt.label === "送信中" || !guarded || (attempt.receipt === binding?.expectedRemoteSha256 && attempt.bindingStatus === binding?.status))) return attempt.label;
+    const binding = S.recoveryDelivery?.targets?.find(t => t.groupId === groupId);
     const issues = typeof publishIssues !== "undefined" ? publishIssues : [];
-    if (g.publishWarning || binding?.heldLocalShowIds?.length
-        || S.groups.filter(other => other.name === g.name).length === 1 && issues.some(issue => issue.startsWith(g.name + "："))) return "配信に確認事項あり";
-    if (guarded && (typeof RecoveryDelivery === "undefined" || !RecoveryDelivery.canPublish?.(groupId)
-        || typeof RecoveryDelivery.pending !== "function")) return "未送信（設定で原因を確認）";
-    try { return groupHasUnsentContent(g,binding,guarded) ? "未送信" : "配信内容を確認済み"; }
-    catch (_) { return "未送信（設定で原因を確認）"; }
+    if (g?.publishWarning || binding?.heldLocalShowIds?.length
+        || g && issues.some(issue => issue.startsWith(g.name + "："))) return "配信に確認事項あり";
+    if (!g || typeof RecoveryDelivery === "undefined"
+        || typeof RecoveryDelivery.canPublish !== "function" || !RecoveryDelivery.canPublish(groupId)
+        || typeof RecoveryDelivery.pending !== "function") return "未送信（設定で原因を確認）";
+    return RecoveryDelivery.pending(groupId) ? "未送信" : "配信内容を確認済み";
   }
   if (!held.length) {
     // A hold label can have been cached in pushState by an earlier send.
@@ -15330,7 +15288,7 @@ async function publishOne(gid) {
   lastPushAt = Date.now();
   let sent = false;
   try {
-    const result = await pushGroupWithStatus(g, true);
+    const result = await gistPush(g.id, true);
     if (result === "queued") {
       pushState = S.autoPub ? "未送信（自動再試行）" : "未送信";
       renderPublishStatus(); return {sent:false, state:pushState};
@@ -15395,7 +15353,7 @@ async function publishGroups(silent) {
   let sent = 0, limited = 0, unknown = 0, queued = 0;
   for (const g of live) {
     try {
-      const result = await pushGroupWithStatus(g, silent === "force");
+      const result = await gistPush(g.id, silent === "force");
       if (result === "sent") sent++;
       else if (result === "queued") queued++;
       else if (result !== "same") failed.push(g.name + "：送信は完了していません。配信の復旧状況を確認してください。");
@@ -15409,10 +15367,7 @@ async function publishGroups(silent) {
         const rt = new Date(Date.now() + wait);
         limitedAt = `${String(rt.getHours()).padStart(2, "0")}:${String(rt.getMinutes()).padStart(2, "0")}`;
         clearTimeout(pushTimer);
-        pushTimer = setTimeout(() => {
-          pushTimer = null;
-          if ((silent !== true || S.autoPub) && !document.hidden && !preview && !VIEW()) doPush(true);
-        }, wait);
+        pushTimer = setTimeout(() => { pushTimer = null; doPush(true); }, wait);
       }
       else { if (e.publicationUnknown) unknown++; failed.push(g.name + "：" + e.message); }
     }
@@ -15451,11 +15406,7 @@ async function publishGroups(silent) {
   renderPublishStatus();
 }
 
-window.addEventListener("online", () => {
-  if (document.hidden || preview || !recordingInboxCanWrite() || VIEW() || !S.autoPub || !S.ghToken
-      || !S.groups.some(g => g.gistId) || pushTimer || publishInFlight) return;
-  if (Date.now() - lastPushAt >= 8000 && hasPending()) doPush(true);
-});
+window.addEventListener("online", () => { if (/未送信|一部送信/.test(pushState)) doPush(true); });
 
 // 変わっていない相手には送らない
 let pendingCheck = null;
@@ -15479,7 +15430,10 @@ setInterval(() => {
   if (document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   const memberPicker = U.picker && S.src && typeof VIEW === "function" && VIEW();
-  const interacting = !!(renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || (U.picker && !memberPicker));
+  if (renderPointers.size || Date.now() < scrollingUntil || typingNow() || U.sheet || U.menu || (U.picker && !memberPicker)) {
+    if (typeof RecoveryDelivery !== "undefined") void RecoveryDelivery.reconcilePending?.({receiptsOnly:true});
+    return;
+  }
   if (S.ghToken && S.groups.some((g) => g.gistId)) {
     if(!VIEW() && S.deviceId && !S.deliveryOwnerDeviceId){
       S.deliveryOwnerDeviceId=S.deviceId;
@@ -15490,12 +15444,12 @@ setInterval(() => {
       save();
     }
     if (typeof RecoveryDelivery !== "undefined" && RecoveryDelivery.reconcilePending) {
-      void RecoveryDelivery.reconcilePending({receiptsOnly:interacting}).then(confirmed=>{
+      void RecoveryDelivery.reconcilePending().then(confirmed=>{
         if (confirmed && recordingInboxCanWrite() && S.autoPub && !publishInFlight && !pushTimer && hasPending()) schedulePush();
       });
     }
     if (S.autoPub && !publishInFlight && !pushTimer && Date.now() - lastPushAt >= 8000 && hasPending()) doPush(true);
-  } else if (S.src && !interacting) {
+  } else if (S.src) {
     if (syncBackoff && Date.now() < syncBackoff) return;
     syncSetlist(false);
   }

@@ -35,20 +35,6 @@ async function checkPublicationStatus(page,width,{screenshot}){
  assert.equal(await page.locator('[data-push-state]').textContent(),' ・ 配信内容を確認済み');
  assert.equal(await page.evaluate(()=>S.recoveryDelivery.targets.find(t=>t.groupId==='rosy').status),'blocked');
  assert.deepEqual(await snapshot(),before);await screenshot(page,width,'ocha-live-status-after-reload');
- // Both groups are ready. The aggregate is dirty because Rosy has work pending;
- // the completed OCHA receipt and its header must stay scoped to OCHA.
- await page.evaluate(()=>{
-  const other=S.recoveryDelivery.targets.find(t=>t.groupId==='rosy');
-  other.status='ready';S.groups.find(g=>g.id==='rosy').publishKeyPending=true;
-  pushState='未送信';renderPublishStatus();
- });
- assert.equal(await status.textContent(),' ・ 配信内容を確認済み');
- assert.equal(await page.evaluate(()=>publicationStatusText('rosy')),'未送信');
- await page.evaluate(()=>{
-  const other=S.recoveryDelivery.targets.find(t=>t.groupId==='rosy');
-  other.status='blocked';delete S.groups.find(g=>g.id==='rosy').publishKeyPending;
-  pushState='配信保留（1件）';renderPublishStatus();
- });
  await page.locator('[data-act="songpicker"]').click();
  assert.equal(await page.locator('.mask [data-act="jumpshow"]').count(),0);
  await page.locator('.mask [data-act="jump"]').first().click();

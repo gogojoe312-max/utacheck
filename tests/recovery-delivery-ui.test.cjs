@@ -863,37 +863,3 @@ test('single-owner recovery sends only explicitly chosen private-show songs, upd
   assert.equal(state.notes.filter(note=>note.showId==='recital').length,3);
  }
 });
-
-for(const mode of ['navigation-and-private-edits','append-feedback','withdraw-feedback'])test('pending recovery send during rehearsal: '+mode,async()=>{
- let onRead;
- const f=await fixture({network:async(_url,opts,c)=>{if(!opts.method)onRead?.(c);}});
- await f.check();f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
- f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
- f.c.S.notes[0].memo='First committed rehearsal note';f.c.save();await f.c.saveNow();
- let reads=0;
- onRead=c=>{
-   reads++;
-   if(mode==='navigation-and-private-edits'){
-     c.S.recMode=!c.S.recMode;c.S.staffMemos['show|song']='Private draft '+reads;
-   }else if(reads===1){
-     if(mode==='append-feedback')c.S.notes.push({...clone(c.S.notes[0]),id:'later-note',memo:'Second committed rehearsal note'});
-     else c.S.notes=[];
-   }
-   c.save();
- };
- const result=await f.c.RecoveryDelivery.push('g',false);
- onRead=null;
- if(mode==='withdraw-feedback'){
-   assert.equal(result,'queued');assert.equal(f.patches(),0);assert.equal(f.c.S.notes.length,0);
- }else{
-   assert.equal(result,'sent');assert.equal(f.patches(),1);
-   assert.deepEqual(JSON.parse(f.remote()).notes.map(n=>n.memo),['First committed rehearsal note']);
-   assert(!f.remote().includes('Private draft'));
-   assert.equal(f.c.RecoveryDelivery.pending('g'),mode==='append-feedback');
-   if(mode==='append-feedback'){
-     assert.equal(await f.c.RecoveryDelivery.push('g',false),'sent');
-     assert.deepEqual(JSON.parse(f.remote()).notes.map(n=>n.memo),['First committed rehearsal note','Second committed rehearsal note']);
-     assert.equal(f.c.RecoveryDelivery.pending('g'),false);
-   }
- }
-});
