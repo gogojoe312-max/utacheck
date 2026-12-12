@@ -1,0 +1,30 @@
+name: Rehearsal delivery browser check
+on:
+  push:
+    branches: ['qa/sender-rehearsal-20261212']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/install-test-browsers.sh
+      - name: Observe committed feedback during rehearsal
+        run: node tests/rehearsal-send-focused-only.cjs
+        env:
+          NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
+          BROWSER_ENGINE: ${{ matrix.engine }}
+          SOURCE_SITE: local
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-rehearsal-${{ matrix.engine }}
+          path: qa-evidence/
