@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.99";
+const APP_VER = "16.41.58.100";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -15166,6 +15166,11 @@ async function verifyPublicationSnapshot(g, candidate, checkTarget) {
     save();
   } else if (receipt && observed !== receipt.before ||
       typeof g.lastKey === 'string' && g.lastKey && !samePublicationKey(payloadKey(previous), g.lastKey)) {
+    if (!receipt && legacyPublicationMatches(g, previous, candidate, content)) {
+      g.lastKey = payloadKey(previous);
+      save();
+      return content;
+    }
     const error = new Error('配信先がこの端末の最終送信後に更新されています。ほかの端末の内容を上書きしないため送信を止めました。');
     error.code = 'PUBLICATION_SOURCE_CHANGED'; throw error;
   }
@@ -15180,6 +15185,24 @@ function samePublicationKey(a, b) {
   // migration publication; navigation cannot become a content change.
   try { return payloadKey(JSON.parse(a)) === payloadKey(JSON.parse(b)); }
   catch (_) { return false; }
+}
+
+function matchesWithAppendedNotes(original, newer) {
+  if (!Array.isArray(original.notes) || !Array.isArray(newer.notes) || newer.notes.length < original.notes.length) return false;
+  return payloadKey(original) === payloadKey({...newer, notes:newer.notes.slice(0, original.notes.length)});
+}
+
+// Older editors did not retain a dispatch receipt. Only adopt a matching publication
+// from this owner's existing source when every remote field is accounted for.
+function legacyPublicationMatches(g, remote, desired, content) {
+  if (!S.deviceId || remote.authorId !== S.deviceId || desired.authorId !== S.deviceId ||
+      S.deliveryOwnerDeviceId && S.deliveryOwnerDeviceId !== S.deviceId ||
+      !g.src || remote.src !== g.src || desired.src !== g.src || !!JSON.parse(content)?.enc !== !!g.key) return false;
+  let prior;
+  try { prior = JSON.parse(g.lastKey); } catch (_) { return false; }
+  if (!prior || prior.authorId !== S.deviceId || prior.src !== g.src) return false;
+  if (samePublicationKey(payloadKey(remote), payloadKey(desired))) return true;
+  return matchesWithAppendedNotes(prior, remote) && matchesWithAppendedNotes(remote, desired);
 }
 
 function publicationAttemptFor(g) {
@@ -15211,7 +15234,8 @@ async function gistPush(gid, force) {
   const checkTarget = () => {
     if (!targetUnchanged()) throw new Error("配信先または接続設定が変わったため送信を止めました。設定を確認して再送信してください。");
   };
-  let d;
+  const automaticallyEnabled = !!S.autoPub;
+  let d, previousForUnresolved;
   try { d = publicationData(g.id); }
   catch (e) {
     if (e.code !== "NEED_PREVIOUS_PUBLICATION") throw e;
@@ -15231,25 +15255,35 @@ async function gistPush(gid, force) {
     let previous = JSON.parse(content);
     if (previous.enc) previous = await openJSON(previous, g.key || S.key);
     checkTarget();
+    previousForUnresolved = previous;
     d = publicationData(g.id, previous);
   }
   const held = unresolvedPublicationShows(g.id);
   g.publishWarning = held.length ? held.map(sw => `「${sw.name}」`).join("、") + "：グループ未設定のため、この公演の更新のみ保留。設定で公演のグループを選択してください。" : "";
   let key = payloadKey(d);
+  let checkedRevision = typeof stateRevision === "number" ? stateRevision : null;
   const earlier = publicationAttemptFor(g);
   if (!earlier && !force && !g.publishKeyPending && samePublicationKey(g.lastKey, key)) return "same";
   // A stale second device must never prune performances authored elsewhere.
   // Explicit sends and encryption-key changes must pass the same preservation check.
   const before = await verifyPublicationSnapshot(g, d, checkTarget);
   if (earlier && !g.publicationAttempt) {
-    d = publicationData(g.id);
+    d = publicationData(g.id, previousForUnresolved);
     key = payloadKey(d);
-    if (!force && !g.publishKeyPending && samePublicationKey(g.lastKey, key)) return "same";
+    checkedRevision = typeof stateRevision === "number" ? stateRevision : null;
   }
+  if (!g.publicationAttempt && !force && !g.publishKeyPending && samePublicationKey(g.lastKey, key)) return "same";
   const content = JSON.stringify(await wrap(d, g));
   const body = JSON.stringify({files:{"utacheck.json":{content}}});
   const [sentDigest, beforeDigest] = await Promise.all([backupDigest(content), backupDigest(before)]);
   checkTarget();
+  if (automaticallyEnabled && !S.autoPub) return "queued";
+  if (checkedRevision === null || checkedRevision !== stateRevision) {
+    const current = publicationData(g.id, previousForUnresolved);
+    // A newly appended note gets the next turn. Withdrawing a note or changing
+    // the song's audience invalidates the draft that is about to be dispatched.
+    if (key !== payloadKey(current) && !matchesWithAppendedNotes(JSON.parse(key), current)) return "queued";
+  }
   const attempt = {gistId:destination, src:selectedSource || "", sent:sentDigest, before:beforeDigest};
   let recording;
   try {
