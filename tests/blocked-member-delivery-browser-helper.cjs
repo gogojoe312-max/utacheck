@@ -7,7 +7,8 @@ async function checkBlockedMemberDelivery(owner,width,{browser}) {
   const source = 'https://gist.githubusercontent.com/qa/'+gistId+'/raw/utacheck.json';
   const app = new URL(owner.url().split('#')[0]);
   const calls = [];
-  let raw;
+  let raw, perturbReads=false, readStarted=false, releaseRead;
+  const readGate = new Promise(resolve=>{releaseRead=resolve;});
   await owner.route('https://api.github.com/gists/'+gistId,async route=>{
     const request = route.request();
     const method = request.method();
@@ -17,7 +18,18 @@ async function checkBlockedMemberDelivery(owner,width,{browser}) {
     assert.equal(request.headers().authorization,'Bearer synthetic-test-token');
     assert(['GET','PATCH'].includes(method));
     calls.push(method);
-    if(method==='PATCH')raw=request.postDataJSON().files['utacheck.json'].content;
+    if(method==='GET' && perturbReads) {
+      // A changing private edit neither changes this audience nor enters its publication.
+      await owner.evaluate(()=>{
+        S.staffMemos['private-rehearsal-field']='非公開メモ'+performance.now();
+        save();
+      });
+      if(!readStarted){readStarted=true;await readGate;}
+    }
+    if(method==='PATCH'){
+      perturbReads=false;
+      raw=request.postDataJSON().files['utacheck.json'].content;
+    }
     await route.fulfill({status:200,contentType:'application/json',headers,body:JSON.stringify({
       id:gistId,public:false,files:{'utacheck.json':{content:raw,raw_url:source,truncated:false}}
     })});
@@ -106,7 +118,43 @@ async function checkBlockedMemberDelivery(owner,width,{browser}) {
     assert.equal((await lyric.allTextContents()).join(''),'合成曲7の歌詞');
     await screen.locator('[data-act="next"]').click();
     assert.equal((await lyric.allTextContents()).join(''),'合成曲12の歌詞');
-    return {blockedRecoveryResumesOnStartup:true,openMemberReceivesOnlySelectedSongs:true};
-  } finally { await member.close(); }
+    // Continue the rehearsal on a reconnected editor with the original recipient still open.
+    await owner.bringToFront();
+    await owner.evaluate(()=>{
+      S.groupId='rosy'; S.showId='gp';
+      Object.assign(U,{view:'live',songIdx:SONGS().findIndex(so=>so.id==='gp-7'),menu:null,sheet:null,picker:false,overview:false});
+      renderPointers.clear();scrollingUntil=0;render(true);
+    });
+    const commit=async text=>{
+      await owner.locator('[data-lyric-line="0"] .txt [data-c="1"]').click();
+      await owner.locator('#memo').fill(text);await owner.locator('.note-close').click();
+      await owner.waitForFunction(()=>!U.sheet);
+    };
+    perturbReads=true;
+    await commit('リハ中の合成指摘一');
+    for(let i=0;i<200&&!readStarted;i++)await owner.waitForTimeout(100);
+    assert(readStarted,'A committed rehearsal note reached the bound destination preflight');
+    await commit('リハ中の合成指摘二');
+    releaseRead();
+    await owner.waitForFunction(()=>{
+      const group=S.groups.find(g=>g.id==='rosy');
+      return !group.publishKeyPending && S.recoveryDelivery.targets[0].status==='ready'
+        && JSON.parse(group.lastKey).notes.some(note=>note.memo==='リハ中の合成指摘二');
+    },null,{timeout:45000});
+    const received=JSON.parse(raw);
+    for(const memo of ['リハ中の合成指摘一','リハ中の合成指摘二']){
+      assert(received.notes.some(note=>note.memo===memo));
+    }
+    assert(!raw.includes('非公開メモ'));
+    assert(calls.slice(calls.lastIndexOf('PATCH')+1).includes('GET'));
+    await screen.bringToFront();await screen.reload();
+    const receivedShow=screen.locator('#summary-show option',{hasText:'2612/5 大阪GP（合成）'});
+    await receivedShow.waitFor({state:'attached'});
+    await screen.locator('#summary-show').selectOption(await receivedShow.getAttribute('value'));
+    for(const memo of ['リハ中の合成指摘一','リハ中の合成指摘二']){
+      await screen.locator('.member-note').filter({hasText:memo}).waitFor();
+    }
+    return {blockedRecoveryResumesOnStartup:true,openMemberReceivesOnlySelectedSongs:true,reconnectedRehearsalEditsDuringPreflight:true};
+  } finally { perturbReads=false;releaseRead();await member.close(); }
 }
 module.exports={checkBlockedMemberDelivery};

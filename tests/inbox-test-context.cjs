@@ -10,7 +10,9 @@ module.exports = function createUnenrolledContext(sandbox = {}, options) {
     enterRecordingInboxEditor: () => () => {},
     // Transport-only extracted functions mock the independent read preflight.
     // publication-preservation.test.cjs and full browser tests use its real body.
-    verifyPublicationSnapshot: async () => {},
+    verifyPublicationSnapshot: async () => '{}',
+    backupDigest: async text => require('node:crypto').createHash('sha256').update(text).digest('hex'),
+    saveNow: async () => {},
     automaticBackupBeforeEdit: async () => true,
     // These extracted render/click tests do not exercise absence batches.
     // absence-edit-batch.test.cjs covers their real state and invalidation.

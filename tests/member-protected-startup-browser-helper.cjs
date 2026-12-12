@@ -107,6 +107,7 @@ async function checkMemberProtectedStartup(owner,width,{browser}) {
     assert.deepEqual(await ownerSnapshot(storage),before);
     assert.deepEqual(unexpected,[]);
     await checkMemberWithoutStorage(browser,width,app,source,wire);
+    await checkSavedMemberHome(browser,width,app,source,wire);
     return {memberLinkWorksWithProtectedOwnerStorage:true,memberReceivesChangesWhileOwnerDataProtected:true,
       legacyMemberRetriesWithoutStorage:true,invalidMemberLinkStaysReadOnly:true};
   } finally { await context.close(); }
@@ -171,6 +172,54 @@ async function checkMemberWithoutStorage(browser,width,app,source,wire) {
     assert.deepEqual(unexpected,[]);
     assert.deepEqual(errors,[]);
   } finally { await context.close(); }
+}
+
+
+async function checkSavedMemberHome(browser,width,app,source,wire) {
+  const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+  const unexpected=[];
+  let offline=false;
+  try {
+    await context.addInitScript(()=>{
+      const blocked=sessionStorage.getItem('qa-block-member-idb');
+      if (!blocked) return;
+      window.__memberDbBlocked=true;
+      if (blocked==='hang') {
+        Object.defineProperty(window,'indexedDB',{configurable:true,value:{open:()=>({})}});
+      } else {
+        Object.defineProperty(window,'indexedDB',{configurable:true,get(){throw new DOMException('Blocked','SecurityError');}});
+      }
+      window.__homeShowedOwnerRecovery=false;
+      new MutationObserver(()=>{
+        if(document.querySelector('#startup-protection,#recording-inbox-readonly'))window.__homeShowedOwnerRecovery=true;
+      }).observe(document,{childList:true,subtree:true});
+    });
+    await context.route('**/*',route=>{
+      const req=route.request(),url=new URL(req.url());
+      if(req.method()==='GET' && url.origin===app.origin && !url.pathname.endsWith('/setlist.json'))return route.continue();
+      if(req.method()==='GET' && url.origin+url.pathname===source)return route.fulfill({status:offline?503:200,
+        contentType:'application/json',headers:{'access-control-allow-origin':app.origin},body:JSON.stringify(offline?{}:wire)});
+      unexpected.push([req.method(),url.origin,url.pathname]);return route.abort();
+    });
+    const page=await context.newPage(),link=new URL(app);
+    link.hash='g='+Buffer.from(JSON.stringify({src:source})).toString('base64url');
+    await page.goto(link.href);
+    await page.locator('.member-note').filter({hasText:wire.notes[0].memo}).waitFor();
+    await page.evaluate(async()=>{await saveNow();});
+    assert(await page.evaluate(()=>!!localStorage.getItem('utacheck.member-home:v1')));
+    offline=true;
+    for (const blocked of ['hang','denied']) {
+      await page.evaluate(blocked=>{
+        sessionStorage.setItem('qa-block-member-idb',blocked);
+        history.replaceState(null,'',location.pathname);
+      },blocked);
+      await page.reload();
+      await page.locator('.member-note').filter({hasText:wire.notes[0].memo}).waitFor({timeout:12000});
+      assert.equal(await page.locator('#summary-show').inputValue(),'gp');
+      assert.equal(await page.evaluate(()=>window.__memberDbBlocked && !window.__homeShowedOwnerRecovery && memberReaderActive()),true);
+    }
+    assert.deepEqual(unexpected,[]);
+  } finally {await context.close();}
 }
 
 module.exports={checkMemberProtectedStartup};

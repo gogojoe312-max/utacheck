@@ -65,3 +65,34 @@ test('a late response for the same source cannot restore an old setlist',async()
   assert.equal(S.setlistVer,101);assert.deepEqual(Array.from(S.songs,s=>s.id),ids);
   assert.deepEqual(Array.from(S.shows,sw=>sw.id),['old','new']);
 });
+
+test('same-version received feedback tracks edits, addresses and withdrawal without replacing songs or navigating',async()=>{
+  const {c,S,U,data,renders} = fixture();
+  const first=data.notes[0], second={...first,memo:'別の指摘',tags:['pitch']};
+  data.notes.push(second);
+  S.members.push({id:'other',name:'別のメンバー'});
+  const initialSongs=S.songs;
+  const verify=async(expected)=>{
+    await c.syncSetlist(false);
+    assert.deepEqual(Array.from(S.pubNotes,n=>[n.songId,n.showId,n.memberIds.join(),n.memo,n.tags.join()]),expected);
+    assert.equal(S.songs,initialSongs);
+    assert.equal(U.view,'summary');assert.equal(U.sumOpen,'m');assert.equal(S.showId,'old');
+    const notes=S.pubNotes,count=renders();
+    await c.syncSetlist(false);
+    assert.equal(S.pubNotes,notes);assert.equal(renders(),count);
+  };
+  const old=['s2','new','m',undefined,'good'], later=['s2','new','m','別の指摘','pitch'];
+  await verify([old,later]);
+  const firstId=S.pubNotes[0].id;
+  Object.assign(second,{memberNames:['別のメンバー'],lineIdx:2,from:0,to:1,hand:[[1,2]],memo:'更新した指摘',tags:['rhythm']});
+  await verify([old,['s2','new','other','更新した指摘','rhythm']]);
+  assert.equal(S.pubNotes[0].id,firstId);assert.equal(S.pubNotes[1].lineIdx,2);
+  assert.deepEqual(Array.from(S.pubNotes[1].hand[0]),[1,2]);
+  S.pubNotes[1].memberIds=['m'];S.pubNotes[1].songId='s1';
+  await verify([old,['s2','new','other','更新した指摘','rhythm']]);
+  second.from=1;delete second.hand;
+  await verify([old,['s2','new','other','更新した指摘','rhythm']]);
+  assert.equal(S.pubNotes[1].from,1);assert(!('hand' in S.pubNotes[1]));
+  data.notes=[];
+  await verify([]);
+});
