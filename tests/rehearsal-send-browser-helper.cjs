@@ -101,6 +101,10 @@ async function checkRehearsalSending(basePage, width, {browser, screenshot}) {
     }
     assert.deepEqual(wires[0].notes.map(note=>note.memo),committed);
     assert(patches[0].length>=2,'送信中に確定した指摘を後続の配信で届ける');
+    await editor.waitForFunction(()=>{
+      const badge=document.querySelector('[data-push-state][data-publication-group="rehearsal-0"]');
+      return !publishInFlight && badge && /公開済|確認済み|送信済/.test(badge.textContent) && !/未送信|保留/.test(badge.textContent);
+    });
     assert.equal(patches[1].length,0,'無関係な配信先に書き込まない');
     assert.equal(await memo.inputValue(),'まだ配信しない下書き');
     assert(await memo.evaluate(el=>el===document.activeElement),'配信完了時に編集中の入力欄からフォーカスを奪わない');
