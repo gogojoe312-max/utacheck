@@ -298,9 +298,12 @@
       return data;
     }finally{S=old;}
   }
+  function mixedOwnerShows(remote){
+    const ids=new Set((Array.isArray(remote?.shows)?remote.shows:[]).map(show=>show.id));
+    return S.shows.filter(show=>ids.has(show.id)&&show.deliveryMode==='song'&&!show.hidden&&!show.archive&&!show.archived&&!show.recoveredSourceShowId&&!show.recoverySource).map(show=>show.id);
+  }
   function mergeOwner(target,remote,local,binding,group){
-    const ids=S.shows.filter(show=>show.deliveryMode==='song'&&!show.hidden&&!show.archive&&!show.archived&&!show.recoveredSourceShowId&&!show.recoverySource).map(show=>show.id);
-    return RecoveryDeliveryScope.mergeOwnerPublication(target,remote,local,{ids,lastKey:group.lastKey,
+    return RecoveryDeliveryScope.mergeOwnerPublication(target,remote,local,{ids:mixedOwnerShows(remote),lastKey:group.lastKey,
       protectedIds:[...(binding.preservedShowIds||[]),...(binding.heldLocalShowIds||[])]});
   }
   async function request(url,token,opts={},active=()=>true){
@@ -505,25 +508,30 @@
     if(old!==undefined&&old!==remote.raw)fail('storage');if(!active())fail('cancelled');
     if(old===undefined)await idbPut(key,remote.raw);if(await idbGet(key)!==remote.raw)fail('storage');if(!active())fail('cancelled');
   }
+  function currentSendScope(gid){
+    const plan=RecoveryDeliveryScope.plan(S,packetForBindings(gid)),target=plan.targets.find(item=>item.groupId===gid);
+    if(!target)fail('target');
+    return RecoveryDeliveryScope.extendForOwnedShows(S,target);
+  }
   const preflightBackoff=new WeakMap();
   async function push(gid,force){
     if(!canPublish(gid)||pushing)return false;
-    const binding=currentBinding(gid),token=S.ghToken,group=S.groups.find(g=>g.id===gid),baseline=JSON.stringify(S),contentSnapshot=JSON.stringify({...S,recoveryDelivery:undefined});
+    const state=S,binding=currentBinding(gid),token=S.ghToken,group=S.groups.find(g=>g.id===gid);
+    const device=S.deviceId,owner=S.deliveryOwnerDeviceId,auto=S.autoPub,lastKey=group.lastKey,ledger=JSON.stringify(binding);
     if(!force&&Date.now()<(preflightBackoff.get(binding)?.until||0))return 'queued';
     pushing=true;activeSend=binding;
     const retry=binding.baselineRetry,priorPendingDigest=binding.pendingDigest,priorPendingKey=binding.pendingKey;
     let attempted=false,pendingDigest='',pendingKey='',previousDigest=binding.expectedRemoteSha256,priorIntent,release;
     const destination=group.gistId,source=group.src,encryptionKey=group.key;
-    const sameDestination=()=>currentBinding(gid)===binding&&S.ghToken===token&&S.groups.find(g=>g.id===gid)===group&&!group.nopub
+    const sameDestination=()=>S===state&&currentBinding(gid)===binding&&S.ghToken===token&&S.groups.find(g=>g.id===gid)===group&&!group.nopub
       &&group.gistId===destination&&binding.gistId===destination&&group.src===source&&binding.src===source&&group.key===encryptionKey;
     const bound=()=>ready()&&!session&&sameDestination();
-    const active=()=>bound()&&JSON.stringify({...S,recoveryDelivery:undefined})===contentSnapshot;
+    const active=()=>bound()&&S.deviceId===device&&S.deliveryOwnerDeviceId===owner&&(!auto||S.autoPub)&&group.lastKey===lastKey;
     // After dispatch, verify the submitted bytes even if the editor continues working.
     const confirming=()=>bound()&&binding.status==='sending'&&binding.pendingDigest===pendingDigest&&binding.pendingKey===pendingKey;
     try{
       release=recordingInboxAdmitWriter();
-      const plan=RecoveryDeliveryScope.plan(S,packetForBindings(gid)),originalTarget=plan.targets.find(t=>t.groupId===gid);if(!originalTarget)fail('target');
-      const target=RecoveryDeliveryScope.extendForOwnedShows(S,originalTarget);
+      const target=currentSendScope(gid);
       const localPayload=payloadFor(S,gid),key=payloadKey(localPayload);
       if(!force&&!group.publishKeyPending&&samePublicationKey(group.lastKey,key))return 'same';
       const remote=await readTarget(target,token,active);
@@ -531,18 +539,30 @@
         ||retry.baseline!==remote.digest||retry.baseline!==binding.expectedRemoteSha256||retry.receipt!==priorPendingDigest
         ||retry.tokenDigest!==await backupDigest(token)||!active()))fail('source-changed');
       if(remote.digest!==binding.expectedRemoteSha256&&!singleOwner())fail('source-changed');
+      const mixed=singleOwner()?JSON.stringify(mixedOwnerShows(remote.data)):'';
       const merged=singleOwner() ? mergeOwner(target,remote.data,localPayload,binding,group)
         : RecoveryDeliveryScope.mergePublication(target,remote.data,localPayload,binding.preservedShowIds),payload=merged.payload;
-      if(JSON.stringify(S)!==baseline)fail('local-changed');
       await preserveRemote(target,remote,active);
       const second=await readTarget(target,token,active);if(second.digest!==remote.digest)fail('source-changed');
-      if(JSON.stringify(S)!==baseline)fail('local-changed');
       const raw=JSON.stringify(payload),digest=await backupDigest(raw);if(!active())fail('local-changed');
+      if(JSON.stringify(binding)!==ledger)fail('local-changed');
       previousDigest=remote.digest;
       priorIntent={...binding};
       if(singleOwner())Object.assign(binding,{preservedShowIds:merged.preservedShowIds,heldLocalShowIds:merged.heldLocalShowIds,managedLocalShowIds:merged.managedLocalShowIds,preservedShowNames:merged.preservedShowNames});
       pendingDigest=digest;pendingKey=key;binding.expectedRemoteSha256=previousDigest;binding.status='sending';binding.pendingDigest=digest;binding.pendingKey=key;
-      await persist(binding);if(!active())fail('cancelled');
+      const intent=JSON.stringify(binding);
+      await persist(binding);
+      if(JSON.stringify(binding)!==intent||!active()||!confirming()||binding.expectedRemoteSha256!==previousDigest)fail('cancelled');
+      // Only the selected destination owns this draft. Revalidate the current
+      // sharing scope and everything about to be sent immediately before PATCH.
+      // Appended feedback is a later revision; keep it queued under its own key.
+      try{
+        const currentTarget=currentSendScope(gid),current=payloadFor(S,gid);
+        currentTarget.expectedRemoteSha256=target.expectedRemoteSha256; // Our intent adopted the verified remote baseline.
+        if(JSON.stringify(currentTarget)!==JSON.stringify(target)||singleOwner()&&JSON.stringify(mixedOwnerShows(remote.data))!==mixed)fail('local-changed');
+        if(current.notes.length>localPayload.notes.length)current.notes.length=localPayload.notes.length;
+        if(payloadKey(current)!==key)fail('local-changed');
+      }catch(_){fail('local-changed');}
       preflightBackoff.delete(binding);attempted=true;
       await request('https://api.github.com/gists/'+target.gistId,token,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:{'utacheck.json':{content:raw}}})},confirming);
       const confirmed=await readTarget(target,token,confirming);if(confirmed.digest!==digest)fail('unknown');
