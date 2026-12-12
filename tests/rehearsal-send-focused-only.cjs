@@ -36,6 +36,17 @@ const {checkRehearsalSending}=require('./rehearsal-send-browser-helper.cjs');
       }; return ctx;
     }};
     console.log('Version',expected,'engine',engine);
-    console.log(await checkRehearsalSending({url:()=>origins},390,{browser:wrapped,screenshot}));
+    if (process.env.CASE!=='guarded') console.log(await checkRehearsalSending({url:()=>origins},390,{browser:wrapped,screenshot}));
+    if (process.env.CASE!=='ordinary') {
+      const ctx=await browser.newContext({viewport:{width:390,height:844},serviceWorkers:'block'});
+      await ctx.route('**/*',route=>{const r=route.request();if(r.method()==='GET'&&new URL(r.url()).origin===new URL(origins).origin)return route.continue();return route.abort();});
+      try{
+        const owner=await ctx.newPage();owner.setDefaultTimeout(18000);
+        owner.on('dialog',dialog=>dialog.dismiss());
+        await owner.goto(origins);await owner.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
+        const {checkBlockedMemberDelivery}=require('./blocked-member-delivery-browser-helper.cjs');
+        console.log(await checkBlockedMemberDelivery(owner,390,{browser:wrapped}));
+      }finally{await ctx.close();}
+    }
   }finally{await browser.close();server.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

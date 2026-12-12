@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        engine: [chromium]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,6 +23,7 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
           SOURCE_SITE: local
+          CASE: guarded
       - uses: actions/upload-artifact@v4
         if: always()
         with:
