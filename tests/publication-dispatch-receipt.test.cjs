@@ -88,3 +88,46 @@ test('the LIVE header stays pending after reload and undo until this destination
   assert.equal(await f.c.gistPush('g',false),'sent');
   assert.equal(f.c.publicationStatusText('g'),'配信内容を確認済み');
 });
+
+function legacyOwner(f) {
+  const identity={src:f.group.src,authorId:'rehearsal-owner'};
+  Object.assign(f.state,{deviceId:identity.authorId,deliveryOwnerDeviceId:identity.authorId,autoPub:true});
+  Object.assign(f.state.data,identity);
+  f.group.lastKey=f.c.payloadKey(f.state.data);
+  return structuredClone(f.state.data);
+}
+test('a pre-receipt editor can confirm its matching previous send and append later feedback',async()=>{
+  const f=fixture(), base=legacyOwner(f);
+  f.wire(JSON.stringify({...base,notes:['one']}));
+  f.state.data.notes=['one'];
+  assert.equal(await f.c.gistPush('g',false),'same');assert.equal(f.patches,0);
+  f.group.lastKey=f.c.payloadKey(base);
+  f.state.data.notes.push('two');
+  assert.equal(await f.c.gistPush('g',false),'sent');assert.deepEqual(f.remote.notes,['one','two']);assert.equal(f.patches,1);
+});
+test('an earlier editor cannot overwrite a changed recipient or unrelated remote feedback without proof',async()=>{
+  for (const change of [data=>{data.authorId='another owner';}, data=>{data.notes=['other feedback'];}, data=>{data.groupName='different';}]) {
+    const f=fixture(),base=legacyOwner(f), remote={...base,notes:['one']};
+    change(remote);f.wire(JSON.stringify(remote));f.state.data.notes=['one','two'];
+    await assert.rejects(f.c.gistPush('g',false),e=>e.code==='PUBLICATION_SOURCE_CHANGED');assert.equal(f.patches,0);
+  }
+});
+test('privacy changes during a normal live preflight invalidate its unissued body, while appended notes still advance',async()=>{
+  for (const mode of ['withdraw','hide','off','append']) {
+    const f=fixture(),base=legacyOwner(f);f.wire(JSON.stringify(base));
+    f.state.data.notes=['one']; const wrap=f.c.wrap;
+    f.c.wrap=async d=>{
+      if(mode==='withdraw')f.state.data.notes=[];
+      if(mode==='hide')f.state.data.songs=[];
+      if(mode==='off')f.state.autoPub=false;
+      if(mode==='append')f.state.data.notes.push('two');
+      ++f.c.stateRevision;return wrap(d);
+    };
+    assert.equal(await f.c.gistPush('g',false),mode==='append'?'sent':'queued');
+    assert.equal(f.patches,mode==='append'?1:0);
+    if(mode==='append'){
+      assert.deepEqual(f.remote.notes,['one']);f.c.wrap=wrap;
+      await f.c.gistPush('g',false);assert.deepEqual(f.remote.notes,['one','two']);
+    } else assert.equal(f.group.publicationAttempt,undefined);
+  }
+});

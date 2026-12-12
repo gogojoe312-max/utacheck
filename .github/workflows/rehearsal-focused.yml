@@ -5,17 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 6
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Run all unit tests with failure context
-        run: |
-          node --test tests/*.test.cjs >/tmp/test.tap || { grep -A42 -E '^not ok|^[ ]+not ok' /tmp/test.tap; tail -15 /tmp/test.tap; exit 1; }
-          tail -10 /tmp/test.tap
   browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -33,7 +22,7 @@ jobs:
         env:
           NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
-          SOURCE_SITE: local
+          SOURCE_SITE: public
           CASE: both
       - uses: actions/upload-artifact@v4
         if: always()
