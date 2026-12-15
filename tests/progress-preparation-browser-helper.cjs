@@ -140,7 +140,19 @@ async function checkProgressPreparation(page,{manifest=null,relay=false,automati
   assert(result.interaction.resumeMs<5000);
  }
  if(relay||progressRelay){assert(result.reads.filter(r=>r.relay).length>=2);if(!progressRelay)assert(!result.reads.some(r=>r.progress));}
- else{assert(result.reads.slice(2).length>=6);assert(result.reads.slice(2).every(r=>r.progress));}
+ else{
+  // The owner REC login is tried first. This fixture denies it at repository
+  // metadata, so only the connected fallback can ever read actual content.
+  const requests=result.reads.slice(2);
+  const repo='/repos/gogojoe312-max/shinkou-data';
+  assert.deepEqual(requests.slice(0,2).map(r=>[r.path,r.progress]),[['/user',false],[repo,false]]);
+  assert(requests.filter(r=>r.progress).length>=6);
+  assert(requests.some(r=>r.path===repo+'/contents/utacheck/prepared.json'&&r.progress));
+  for(let i=0;i<requests.length;i++)if(!requests[i].progress){
+   assert.equal(requests[i].path,'/user');
+   assert.deepEqual(requests[i+1],{path:repo,progress:false});i++;
+  }
+ }
  return result;
 }
 module.exports={checkProgressPreparation};
