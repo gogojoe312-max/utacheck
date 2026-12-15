@@ -143,9 +143,8 @@
    if(!btn||panel.querySelector('[data-rec-toolbar]'))return;
    const bar=document.createElement('div');bar.dataset.recToolbar='1';
    bar.style.cssText='display:flex;gap:8px;margin:0 0 12px';
-   const sync=document.createElement('button');sync.className='chip';sync.textContent='更新';sync.dataset.act='private-preparation-check';
    btn.textContent='＋ REC資料を追加';btn.className='chip';
-   bar.append(btn,sync);panel.prepend(bar);
+   bar.append(btn);panel.prepend(bar);
    const status=panel.querySelector('[data-private-preparation-status]');
    if(status)bar.after(status);
    for(const row of panel.querySelectorAll('[data-rec-song]')){
