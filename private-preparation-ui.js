@@ -614,7 +614,7 @@
     }
     if(await applyOne(operation,token,source.sourceSha,snapshot,manifest.operations,preparedLiveSongs)){
      if(dated(operation)&&S.recMode){
-      U.recArtistFilter='';U.recBrowseMode='date';render();
+      U.recArtistFilter='';render();
      }
      count++;
      if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;
