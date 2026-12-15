@@ -97,6 +97,13 @@
   return '進行アプリの資料をまだ受信できません。'+(stage?stage+'：':'')+reason+' 現在の記録と接続情報は保持しています。';
  }
  function statusText(){
+  if(typeof S!=='undefined'&&S.recMode){
+   if(status.code==='HTTP_429'||status.code==='RATE_LIMITED')return '自動受信は一時停止中です。REC資料は直接追加できます。';
+   if(status.kind==='waiting')return '歌詞・歌割・REC日を本人用に保存します。';if(status.code==='PROGRESS_UNLINKED')return '自動受信は未接続です。REC資料は直接追加できます。';
+   if(status.kind==='checking')return 'REC資料を確認中…';
+   if(status.kind==='applied')return '資料を保存しました。REC日から開けます。';
+   if(status.kind==='current')return '新しい資料はありません。';
+  }
   if(status.kind==='connected')return '進行アプリの読み取り接続を保存しました。更新を自動で確認します。';
   if(status.kind==='connection-error')return '接続を保存できませんでした。アプリを開き直して確認してください。';
   if(status.kind==='invalid-read-token')return 'GitHubで作成した読み取り専用の fine-grained token を入力してください。';
@@ -128,6 +135,37 @@
   input.click();
  });
  function settingsHTML(){
+  if(S.recMode&&recordingInboxCanWrite())Promise.resolve().then(()=>{
+   const panel=document.querySelector?.('[data-settings-panel="rec-materials"]');
+   const btn=panel?.querySelector('[data-rec-local-add]');
+   if(!btn||panel.querySelector('[data-rec-toolbar]'))return;
+   const bar=document.createElement('div');bar.dataset.recToolbar='1';
+   bar.style.cssText='display:flex;gap:8px;margin:0 0 12px';
+   const sync=document.createElement('button');sync.className='chip';sync.textContent='更新';sync.dataset.act='private-preparation-check';
+   btn.textContent='＋ REC資料を追加';btn.className='chip';
+   bar.append(btn,sync);panel.prepend(bar);
+   const status=panel.querySelector('[data-private-preparation-status]');
+   if(status)bar.after(status);
+   for(const row of panel.querySelectorAll('[data-rec-song]')){
+    const song=S.rsongs.find(x=>x.id===row.dataset.recSong);
+    if(!song?.lines?.some(l=>l.parts?.length)||!S.groups.some(g=>g.id===song.groupId&&g.nopub))continue;
+    const details=document.createElement('details'),label=document.createElement('summary');
+    details.style.cssText='margin:0 0 14px;color:var(--accent);font-size:14px';
+    label.textContent='歌詞・歌割を見る';details.append(label);row.after(details);
+    details.ontoggle=()=>{
+     if(!details.open||details.childElementCount>1)return;
+     const names=new Map(S.members.map(m=>[m.id,String(m.name).replace(/（[^）]+）$/,'')]));
+     for(const line of song.lines){
+      if(!line.t)continue;
+      const d=document.createElement('div'),who=document.createElement('b');
+      d.style.cssText='padding:8px 0;border-bottom:1px solid #8884;color:var(--text,#eee);overflow-wrap:anywhere';
+      who.style.cssText='display:block;color:var(--accent);font-size:12px';
+      who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||'未登録';
+      d.append(who,document.createTextNode(line.t));details.append(d);
+     }
+    };
+   }
+  });
   return (S.recMode&&recordingInboxCanWrite()?'<button class="ghost" data-rec-local-add>REC日・歌割をまとめて追加（JSON）</button>':'')+'<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';
  }
  function openConnection(){
@@ -542,7 +580,10 @@
    // Adding a separate LIVE show cannot change the active REC slot or its material.
    const eligible=unapplied.filter(op=>!activePlan||['recording-song','original-excel','recording-update'].includes(op.type)
     ||op.type==='live-addition'&&op.packet.version===2||futureAddition(op));
-   const pending=eligible;
+   // Prioritize independent, private dated sessions before unrelated workbooks.
+   const dated=op=>op.type==='recording-addition'&&op.packet.group?.nopub&&op.packet.songs?.every(song=>song.recSession?.label);
+   const pending=[...eligible.filter(dated),...eligible.filter(op=>!dated(op))];
+   const receivedAt=Date.now();
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
    await establishOwner();if(sourceToken()!==token)throw failure('DEFERRED');
@@ -566,7 +607,16 @@
      conflicts++;continue;
     }
     const existingReceipt=S.privatePreparations?.[operation.id];
-    if(await applyOne(operation,token,source.sourceSha,undefined,manifest.operations,preparedLiveSongs)){
+    // Revalidate the authenticated immutable packet locally. Older snapshots use the usual network recheck.
+    let snapshot;
+    if(dated(operation)&&Date.now()-receivedAt<15000){
+     const raw=JSON.stringify({...manifest,operations:[operation]});
+     snapshot=Object.freeze({raw,session:true,sha256:await PrivatePreparation.digest(raw)});
+    }
+    if(await applyOne(operation,token,source.sourceSha,snapshot,manifest.operations,preparedLiveSongs)){
+     if(dated(operation)&&S.recMode){
+      U.recArtistFilter='';U.recBrowseMode='date';render();
+     }
      count++;
      if(['recording-song','recording-addition'].includes(operation.type))addedRecording=true;
      if(operation.type==='live-addition'){
