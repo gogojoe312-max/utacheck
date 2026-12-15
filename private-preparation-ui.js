@@ -129,7 +129,9 @@
  document.addEventListener('click',e=>{
   if(!e.target.closest?.('[data-rec-local-add]')||!S.recMode||!recordingInboxCanWrite())return;
   const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
-  input.onchange=async()=>{if(!input.files[0])return;const r=await importFile(input.files[0],true);
+  input.hidden=true;document.body.append(input);
+  input.oncancel=()=>input.remove();
+  input.onchange=async()=>{const file=input.files[0];input.remove();if(!file)return;const r=await importFile(file,true);
    if(r.status==='applied'){render();root.alert('REC資料を追加しました。REC日からご確認ください。');}
    else if(r.status!=='cancelled')root.alert(r.status==='current'?'登録済みです。':'追加できませんでした。録音・編集状況と受信欄をご確認ください。');};
   input.click();
