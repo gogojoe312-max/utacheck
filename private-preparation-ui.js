@@ -100,9 +100,7 @@
   if(typeof S!=='undefined'&&S.recMode){
    if(status.code==='HTTP_429'||status.code==='RATE_LIMITED')return '自動受信は一時停止中です。REC資料は直接追加できます。';
    if(status.kind==='waiting')return '歌詞・歌割・REC日を本人用に保存します。';if(status.code==='PROGRESS_UNLINKED')return '自動受信は未接続です。REC資料は直接追加できます。';
-   if(status.kind==='checking')return 'REC資料を確認中…';
-   if(status.kind==='applied')return '資料を保存しました。REC日から開けます。';
-   if(status.kind==='current')return '新しい資料はありません。';
+
   }
   if(status.kind==='connected')return '進行アプリの読み取り接続を保存しました。更新を自動で確認します。';
   if(status.kind==='connection-error')return '接続を保存できませんでした。アプリを開き直して確認してください。';
