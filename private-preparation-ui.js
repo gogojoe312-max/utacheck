@@ -13,6 +13,17 @@
    const relayed=await root.PreparationRelaySource.read(options);if(relayed.status==='ready')return relayed;
    relayToken=null;return relayed;
   }
+  if(typeof S!=='undefined'&&S.recMode&&options.token&&root.PrivatePreparationSource){
+   const own=await root.PrivatePreparationSource.read(options);
+   if(own.status==='ready'||!['HTTP_403','HTTP_404'].includes(own.code))return own;
+   if(root.PreparationRelaySource){
+    const relay=await root.PreparationRelaySource.read(options);
+    if(relay.status==='ready'){relayToken=options.token;return relay;}
+    if(!['HTTP_403','HTTP_404','FETCH_FAILED','SOURCE_UNAVAILABLE'].includes(relay.code))return relay;
+   }
+   if(!root.ProgressPreparationSource)return own;
+   return root.ProgressPreparationSource.read(options);
+  }
   if(dedicatedToken){const direct=await PrivatePreparationSource.read(options);if(direct.status==='ready'||!root.ProgressPreparationSource)return direct;}
   const direct=await (root.ProgressPreparationSource||PrivatePreparationSource).read(options);
   if(direct.status==='ready'||direct.stage==='relay'||!root.PreparationRelaySource||!options.token||['ABORTED','INACTIVE','OWNER_MISMATCH','INVALID_CONFIG'].includes(direct.code))return direct;
@@ -97,8 +108,14 @@
   return '進行アプリの資料をまだ受信できません。'+(stage?stage+'：':'')+reason+' 現在の記録と接続情報は保持しています。';
  }
  function statusText(){
+  const label=preparationText();
+  if(typeof S==='undefined'||!S.recMode)return label;
+  return label.replaceAll('進行アプリの資料','本人用の資料').replaceAll('進行アプリから資料','本人用の資料').replaceAll('進行アプリからの受信','本人用の受信');
+ }
+ function preparationText(){
   if(typeof S!=='undefined'&&S.recMode){
    if(status.code==='HTTP_429'||status.code==='RATE_LIMITED')return '自動受信は一時停止中です。REC資料は直接追加できます。';
+   if(status.code==='LOCAL_SAVE_UNCONFIRMED'&&held)return '録音用の登録を保留しました。既存の記録は保持しています。';
    if(status.kind==='waiting')return '歌詞・歌割・REC日を本人用に保存します。';if(status.code==='PROGRESS_UNLINKED')return '自動受信は未接続です。REC資料は直接追加できます。';
 
   }
@@ -121,6 +138,63 @@
   if(status.kind==='offline')return sourceFailureText();
   return '進行アプリの資料を、録音・入力をしていないときに自動で確認します。';
  }
+ // Owner-only reference for a rejected session. Never part of LIVE or the editor ledger.
+ const pendingKey='private-preparation:held-rec:v1';
+ let held=null;
+ function ownerREC(){return typeof S!=='undefined'&&S.recMode&&recordingInboxCanWrite()&&!VIEW()&&!preview&&recordingInboxOwner?.canWrite;}
+ function showHeld(){
+  const bar=document.querySelector?.('[data-rec-toolbar]');
+  if(!bar||!ownerREC())return;
+  const old=bar.parentElement.querySelector('[data-rec-reference]');
+  if(!held||S.privatePreparations?.[held.op.id]||held.token!==sourceToken()){old?.remove();return;}
+  const {op,persisted,reason}=held;
+  if(old?.dataset.recReference===op.sha256+persisted)return;
+  old?.remove();
+  const card=document.createElement('section');card.className='card';card.dataset.recReference=op.sha256+persisted;
+  const names=new Map(op.packet.members.map(m=>[m.id,String(m.name).split('（')[0]]));
+  for(const song of op.packet.songs){
+   const d=document.createElement('details'),h=document.createElement('summary');
+   h.textContent=song.recSession.label+'　'+song.title+'　'+song.lines.length+'行 ｜ 歌詞・歌割';
+   h.style.cssText='color:var(--accent);font-weight:bold;padding:10px 0';
+   d.append(h);
+   for(const line of song.lines){
+    if(!line.t)continue;
+    const row=document.createElement('div'),who=document.createElement('b');
+    who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||'未登録';
+    who.style.cssText='display:block;color:var(--accent);font-size:13px';
+    row.style.cssText='padding:8px 0;border-top:1px solid #8884;overflow-wrap:anywhere';
+    row.append(who,document.createTextNode(line.t));d.append(row);
+   }
+   card.append(d);
+  }
+  const note=document.createElement('p');note.className='note';
+  note.textContent=(persisted?'資料のみ端末に保存済み':'一時表示・未保存')+'。録音用の登録は保留中です。'+reason;
+  card.append(note);bar.after(card);
+ }
+ async function keepHeld(op,token,reason){
+  if(!ownerREC()||sourceToken()!==token||op.type!=='recording-addition'||!op.packet.group?.nopub||!op.packet.songs.every(x=>x.recSession?.label)||S.privatePreparations?.[op.id])return;
+  held={op,token,reason,persisted:false};showHeld();
+  try{
+   const key=pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']);
+   const raw=JSON.stringify({op,reason});
+   if(!ownerREC()||sourceToken()!==token)return;
+   await idbPut(key,raw);
+   if(await idbGet(key)===raw&&held?.op===op){held.persisted=true;showHeld();}
+  }catch(_){}
+ }
+ async function restoreHeld(){
+  if(!ownerREC())return;
+  if(held)return showHeld();
+  const token=sourceToken();
+  try{
+   const raw=await idbGet(pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']));
+   if(!raw)return;
+   const {op,reason}=JSON.parse(raw);
+   if(op.type!=='recording-addition'||!op.packet.group?.nopub||await PrivatePreparation.digest(op.packet)!==op.sha256||held||!ownerREC()||sourceToken()!==token||S.privatePreparations?.[op.id])return;
+   PrivatePreparation.apply(S,op,operationAdapters([op]));
+   held={op,token,reason,persisted:true};showHeld();
+  }catch(_){}
+ }
  function setStatus(value){
   status=value;document.querySelectorAll?.('[data-private-preparation-status]').forEach(el=>el.textContent=statusText());
  }
@@ -142,7 +216,7 @@
    const bar=document.createElement('div');bar.dataset.recToolbar='1';
    bar.style.cssText='display:flex;gap:8px;margin:0 0 12px';
    btn.textContent='＋ REC資料を追加';btn.className='chip';
-   bar.append(btn);panel.prepend(bar);
+   bar.append(btn);panel.prepend(bar);void restoreHeld();
    const status=panel.querySelector('[data-private-preparation-status]');
    if(status)bar.after(status);
    for(const row of panel.querySelectorAll('[data-rec-song]')){
@@ -444,7 +518,10 @@
   try{
    // ready() checks for no admitted writers before this operation is admitted.
    release=recordingInboxAdmitWriter();
-   await saveNow();if(saveErr)throw failure('LOCAL_SAVE_UNCONFIRMED');
+   await saveNow();if(saveErr){
+    if(operation.type==='recording-addition')await keepHeld(operation,token,'既存の編集内容が未保存です。');
+    throw failure('LOCAL_SAVE_UNCONFIRMED');
+   }
    const original=JSON.stringify(S),revision=stateRevision,view=JSON.stringify(U);
    const selectedSongId=!S.recMode && typeof song==='function' ? song()?.id : null;
    const active=()=>startupPhase==='ready'&&recordingInboxCanWrite()&&recordingInboxOwner?.canWrite&&!document.hidden&&sourceToken()===token&&stateRevision===revision&&JSON.stringify(S)===original&&JSON.stringify(U)===view&&!REC&&!recordingStartPending&&!recordingFinalizePending&&!pitchStartPending&&!saving&&!syncing&&!manualSync&&!backupInFlight&&!publishInFlight&&!U.busy&&!U.importing&&!U.sheet&&!U.menu&&!U.showRecovery;
@@ -482,7 +559,13 @@
    const stored=await RecoveryDeliveryStore.commit({database:()=>DB,hash:backupDigest,isActive:active,readLegacy:()=>localStorage.getItem(KEY),expectedLegacyRaw:legacy,
     expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[]});
    committed=stored.committed===true;
-   if(stored.status!=='committed'||!active())throw failure(committed?'SAVE_UNVERIFIED':stored.reason==='cancelled'&&stateRevision===revision&&JSON.stringify(S)===original?'DEFERRED':'LOCAL_SAVE_UNCONFIRMED');
+   if(stored.status!=='committed'||!active()){
+    if(!committed&&active()&&stored.reason!=='cancelled'&&stored.reason!=='storage-changed'&&operation.type==='recording-addition'){
+     const why={'candidate-invalid':'保存形式・サイズを確認してください。','storage-read':'保存領域の読込エラー。','preservation-failed':'既存記録の保全に失敗しました。','immutable-conflict':'保全記録が一致しません。','hold-invalid':'保護設定を確認してください。'}[stored.reason]||'保存確認エラー。';
+     await keepHeld(operation,token,why);
+    }
+    throw failure(committed?'SAVE_UNVERIFIED':stored.reason==='cancelled'&&stateRevision===revision&&JSON.stringify(S)===original?'DEFERRED':'LOCAL_SAVE_UNCONFIRMED');
+   }
    S=next;saveSeq=stored.seq;stateRevision++;saveDirty=false;savePend=null;
    if(selectedSongId && typeof SONGS==='function'){const selectedIndex=SONGS().findIndex(x=>x.id===selectedSongId);if(selectedIndex>=0)U.songIdx=selectedIndex;}
    U.recScheduleInputUntil=Date.now()+2000;render();return true;
@@ -510,7 +593,7 @@
    const proofToken=sourceToken(),options={report:box.report,isActive:()=>ready()&&!VIEW()&&!preview&&sourceToken()===proofToken};
    // The dedicated credential is read-only. It may prove the owner to the
    // existing server, but must never perform a repository PUT itself.
-   const response=dedicatedToken?await root.PreparationResults.relayReport({...options,token:dedicatedToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
+   const response=dedicatedToken||S.recMode&&relayToken&&relayToken===proofToken?await root.PreparationResults.relayReport({...options,token:proofToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
