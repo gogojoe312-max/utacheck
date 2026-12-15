@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.100";
+const APP_VER = "16.41.58.101";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -8000,6 +8000,7 @@ function renderSheet() {
           <button class="ghost" data-act="m-setgroup" data-id="" style="text-align:left;color:var(--dim);${!many && x && !songDeliveryGroupId(x) ? "background:var(--accent);color:#0A0A0A" : ""}">なし（配信しない）</button></div>`
       : `<div class="sec">
           ${B("m-mark", (many ? "印を付ける／外す" : ((S.songs.find((y) => y.id === U.menu.id) || {}).mark ? "★ 印を外す" : "★ 印を付ける")))}
+          ${many ? "" : B("practice-sheets","歌詞・譜面 ／ TAKE")}
           ${many ? "" : B("song-rename", "曲名を変更")}
           ${many ? "" : B("lyric-size", "歌詞の表示範囲を変更")}
           ${B("m-pdf", "PDFにする")}
@@ -9642,7 +9643,7 @@ function recSongActionsHTML(id) {
   const action = (act, label, danger = false) => `<button class="organize-action" data-act="${act}" data-id="${h(so.id)}"${danger ? ' style="color:var(--bad)"' : ""}>${label}</button>`;
   return `<button class="sp" data-act="closemenu" aria-label="閉じる"></button><div class="sheet organize-sheet" role="dialog" aria-modal="true" aria-label="曲の操作">
     <div class="row"><b class="grow settings-song-title">${h(so.title)}</b><button class="chip" data-act="closemenu">閉じる</button></div>
-    ${(S.plan?.slots || []).some(slot => slot.songId === (typeof recordingPlanSourceId === "function" ? recordingPlanSourceId(so.id) : so.id)) ? action("rec-song-plan", "進行表をひらく") : ""}${action("song-rename", "曲名を変更")}${action("lyric-size", "歌詞の表示範囲を変更")}${action("rpdf", "PDFにする")}${action("rec-classify", "日付・アーティストを変更")}${action("rdel", "曲を削除", true)}
+    ${(S.plan?.slots || []).some(slot => slot.songId === (typeof recordingPlanSourceId === "function" ? recordingPlanSourceId(so.id) : so.id)) ? action("rec-song-plan", "進行表をひらく") : ""}${action("practice-sheets","歌詞・譜面 ／ TAKE")}${action("song-rename", "曲名を変更")}${action("lyric-size", "歌詞の表示範囲を変更")}${action("rpdf", "PDFにする")}${action("rec-classify", "日付・アーティストを変更")}${action("rdel", "曲を削除", true)}
   </div>`;
 }
 
@@ -12089,6 +12090,10 @@ document.addEventListener("click", async (e) => {
       break;
     }
     case "markonly": U.markOnly = !U.markOnly; render(); break;
+    case "practice-sheets": {
+      const rec=U.menu?.kind==="rec-song-actions",item=(rec?S.rsongs:S.songs).find(x=>x.id===U.menu?.id);
+      if(item&&!VIEW()){U.menu=null;renderSheet();await practiceSheets(item,rec)}break;
+    }
     case "m-rename":
     case "song-rename": openSongRename(U.menu); break;
     case "m-take": { const q = U.menu.id; U.menu = null; dupSong(q); break; }
@@ -17412,3 +17417,68 @@ async function initializeRecordingInboxOwner() {
 void initializeRecordingInboxOwner();
 
 
+
+// Private per-song practice sheets. Originals never enter shared song state.
+async function practiceSheets(so,rec){
+ if(!so||VIEW())return;
+ const key=JSON.stringify([rec?'rec':'live',so.groupId,so.showId,so.id]);
+ const dialog=document.createElement('dialog');
+ dialog.style.cssText='width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;background:#14171e;color:#fff;padding:0;margin:0;border:0;overflow:hidden';
+ dialog.innerHTML='<style>.pt{display:flex;gap:6px;padding:5px 10px;align-items:center;overflow-x:auto;flex-shrink:0}.pt>*{flex-shrink:0}.pt button,.pt select,.pt input{font:600 14px system-ui;border:0;border-radius:9px;padding:10px;color:white;background:#313744;min-height:40px}.pt button.active{background:#b0d3ff;color:#12213a}.pt select{max-width:46vw}.pt button:disabled{opacity:.45}.ptview{overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;padding:8px}.ptpage{background:#fff;color:#111;position:relative;margin-bottom:12px;touch-action:pan-x pan-y}.ptpage canvas,.ptpage img{width:100%;height:auto;display:block}.ptpage button{position:absolute;transform:translate(-50%,-50%);border-radius:6px;color:#fff;background:#b1283b;min-width:25px;min-height:25px;font:bold 14px system-ui;max-width:140px;padding:3px;overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid white}.ptpage button.bar{background:#1745ae}.ptpage button.memo{color:#191919;background:#ffe58d}</style><section style="display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)"><div class="pt"><strong style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></strong><button>閉じる</button></div><div class="pt"><select aria-label="資料"></select><button>＋ 譜面</button><button>原本</button><button>削除</button></div><div class="pt"><select aria-label="テイク"></select><button>＋ TAKE</button><button>−</button><button>＋</button></div><div class="pt"><button>閲覧</button><button>○</button><button>×</button><button>メモ</button><button>小節</button><input type="number" min="1" max="9999" value="1" style="width:60px" aria-label="小節番号"></div><small style="padding:4px 12px;color:#bfd3e5">この端末に保存 ・ 印をタップで編集／削除</small><div class="ptview"></div></section>';
+ const [close,add,original,remove,plus,out,zin,...modes]=dialog.querySelectorAll('button'),[docs,takes]=dialog.querySelectorAll('select'),num=dialog.querySelector('input'),view=dialog.querySelector('.ptview'),note=dialog.querySelector('small');
+ dialog.querySelector('strong').textContent=so.title;
+ document.body.append(dialog);dialog.showModal();
+ let db,url,seq=0,mode=0,zoom=1,rev=0,pdf,busy=false;
+ const release=()=>{if(url)URL.revokeObjectURL(url);url=null;pdf?.destroy();pdf=null};
+ close.onclick=()=>dialog.close();dialog.onclose=()=>{seq++;release();db?.close();dialog.remove()};
+ const req=q=>new Promise((ok,no)=>{q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+ const error=()=>alert('保存または表示できませんでした。空き容量とファイルを確認してください。');
+ try{
+ const op=indexedDB.open('utacheck-private-scores',1);
+ op.onupgradeneeded=()=>{op.result.createObjectStore('songs');op.result.createObjectStore('files')};db=await req(op);
+ const read=(s,k)=>req(db.transaction(s).objectStore(s).get(k));
+ const data=await read('songs',key)||{rev:0,docs:[{id:'lyrics',name:'歌詞',takes:[[]]}]};rev=data.rev;
+ let current=data.docs[0],take=0;
+ const save=async(file,drop)=>{
+ if(busy||VIEW())return;busy=true;dialog.querySelector('section').inert=true;
+ try{await new Promise((ok,no)=>{const tx=db.transaction(['songs','files'],'readwrite'),s=tx.objectStore('songs'),q=s.get(key);
+ tx.oncomplete=ok;tx.onabort=no;q.onsuccess=()=>{if((q.result?.rev||0)!==rev){tx.abort();return}
+ if(file)tx.objectStore('files').put(file,current.id);if(drop)tx.objectStore('files').delete(drop);
+ data.rev=++rev;s.put(data,key)}});
+ note.textContent='端末に保存済み ・ 印をタップで編集／削除';return true
+ }catch{alert('変更は保存されませんでした。再度開いてください。');dialog.close();return false}finally{busy=false;dialog.querySelector('section').inert=false}};
+ function scale(){view.querySelectorAll('.ptpage').forEach(p=>p.style.width=zoom*100+'%')}
+ out.onclick=()=>{zoom=Math.max(1,zoom-.5);scale()};zin.onclick=()=>{zoom=Math.min(4,zoom+.5);scale()};
+ modes.forEach((b,i)=>b.onclick=()=>{mode=i;modes.forEach(x=>x.classList.toggle('active',x===b))});modes[0].click();
+ function paint(){
+ view.querySelectorAll('.ptpage').forEach(p=>{p.querySelectorAll('button').forEach(b=>b.remove());
+ current.takes[take].filter(m=>m.p===p.dataset.p).forEach(m=>{
+ const b=document.createElement('button');b.textContent=m.t;b.className=m.c;b.style.left=m.x+'%';b.style.top=m.y+'%';
+ b.onclick=async e=>{e.stopPropagation();let v=m.c==='mark'?(confirm('印を削除しますか？')?'':null):prompt('編集（空欄で削除）',m.t);
+ if(v==null)return;if(v.trim())m.t=v.trim();else current.takes[take]=current.takes[take].filter(x=>x!==m);if(await save())paint()};p.append(b)})})}
+ function page(n){let p=document.createElement('div');p.className='ptpage';p.dataset.p=String(n);view.append(p);scale();
+ p.onclick=async e=>{if(!mode||busy)return;const r=p.getBoundingClientRect(),x=Math.min(96,Math.max(4,(e.clientX-r.left)*100/r.width)),y=(e.clientY-r.top)*100/r.height;
+ let t=mode===3?prompt('メモ'):mode===4?num.value:modes[mode].textContent;if(!t?.trim())return;
+ if(mode===4){if(!num.checkValidity())return;num.value=String(+t+1)}
+ current.takes[take].push({p:p.dataset.p,x,y,t,c:mode===4?'bar':mode===3?'memo':'mark'});if(await save())paint()};return p}
+ function tabs(){docs.replaceChildren(...data.docs.map(d=>new Option(d.name,d.id)));docs.value=current.id;
+ takes.replaceChildren(...current.takes.map((_,i)=>new Option('TAKE '+(i+1),i)));takes.value=take;original.disabled=remove.disabled=current.id==='lyrics'}
+ async function show(){const token=++seq;release();tabs();view.replaceChildren();view.scrollTo(0,0);modes[0].click();zoom=1;
+ if(current.id==='lyrics'){so.lines.forEach((l,i)=>{const p=page(i);p.style.cssText+=';padding:14px 16px;box-sizing:border-box;line-height:1.6;margin-bottom:1px;font-size:17px';p.textContent=l.t||'　'});paint();return}
+ const file=await read('files',current.id);if(seq!==token)return;url=URL.createObjectURL(file);
+ if(/\.pdf$/i.test(file.name)||file.type==='application/pdf'){
+ const doc=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;if(seq!==token){doc.destroy();return}pdf=doc;
+ for(let n=1;n<=doc.numPages;n++){const pg=await doc.getPage(n);if(seq!==token)return;
+ const v=pg.getViewport({scale:1500/Math.max(pg.view[2]-pg.view[0],pg.view[3]-pg.view[1])}),can=document.createElement('canvas');can.width=v.width;can.height=v.height;
+ await pg.render({canvasContext:can.getContext('2d'),viewport:v}).promise;if(seq!==token)return;page(n).append(can);paint()}
+ }else{const im=new Image();im.src=url;await im.decode();if(seq===token){page(1).append(im);paint()}}}
+ docs.onchange=()=>{current=data.docs[docs.selectedIndex];take=0;show().catch(error)};
+ takes.onchange=()=>{take=takes.selectedIndex;paint()};
+ plus.onclick=async()=>{current.takes.push(current.takes[take].filter(x=>x.c==='bar').map(x=>({...x})));take=current.takes.length-1;if(await save()){tabs();paint()}};
+ original.onclick=()=>{if(!url)return;const a=document.createElement('a');a.href=url;a.download=current.name;a.click()};
+ remove.onclick=async()=>{if(!confirm(current.name+' と全テイクの印を端末から削除しますか？'))return;const id=current.id;data.docs.splice(data.docs.indexOf(current),1);current=data.docs[0];take=0;if(await save(null,id))show().catch(error)};
+ add.onclick=()=>{const f=document.createElement('input');f.type='file';f.accept='application/pdf,image/png,image/jpeg,image/webp,image/heic,.pdf';f.onchange=async()=>{const file=f.files[0];if(!file)return;
+ current={id:crypto.randomUUID(),name:file.name,takes:[[]]};data.docs.push(current);take=0;if(await save(file))show().catch(error)};f.click()};
+ await show();
+ }catch{error()}
+}
