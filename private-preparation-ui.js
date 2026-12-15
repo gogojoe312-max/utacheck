@@ -593,7 +593,7 @@
    const proofToken=sourceToken(),options={report:box.report,isActive:()=>ready()&&!VIEW()&&!preview&&sourceToken()===proofToken};
    // The dedicated credential is read-only. It may prove the owner to the
    // existing server, but must never perform a repository PUT itself.
-   const response=dedicatedToken||S.recMode&&relayToken&&relayToken===proofToken?await root.PreparationResults.relayReport({...options,token:proofToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
+   const response=dedicatedToken?await root.PreparationResults.relayReport({...options,token:dedicatedToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
