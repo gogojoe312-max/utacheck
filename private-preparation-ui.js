@@ -83,7 +83,7 @@
    HTTP_401:'保存済みのGitHub接続を受け付けてもらえませんでした（401）。',
    HTTP_403:'GitHubに拒否されました（403）。アクセスの条件または一時的な制限を確認できません。',
    HTTP_404:'対象が見つからないか、この接続からは読み取れません（404）。',
-   HTTP_429:'GitHubの利用制限により停止しました（429）。',
+   HTTP_429:'受信回数の制限です（429）。自動で間隔を空けて再試行します。',
    OWNER_MISMATCH:'保存済みの接続が、予定された本人アカウントと一致しません。',
    REPOSITORY_NOT_PRIVATE:'予定された非公開の保存先であることを確認できません。',
    REPOSITORY_MISMATCH:'保存先の識別情報が予定と一致しません。',
@@ -119,8 +119,16 @@
  function setStatus(value){
   status=value;document.querySelectorAll?.('[data-private-preparation-status]').forEach(el=>el.textContent=statusText());
  }
+ document.addEventListener('click',e=>{
+  if(!e.target.closest?.('[data-rec-local-add]')||!S.recMode||!recordingInboxCanWrite())return;
+  const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+  input.onchange=async()=>{if(!input.files[0])return;const r=await importFile(input.files[0],true);
+   if(r.status==='applied'){render();root.alert('REC資料を追加しました。REC日からご確認ください。');}
+   else if(r.status!=='cancelled')root.alert(r.status==='current'?'登録済みです。':'追加できませんでした。録音・編集状況と受信欄をご確認ください。');};
+  input.click();
+ });
  function settingsHTML(){
-  return '<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';
+  return (S.recMode&&recordingInboxCanWrite()?'<button class="ghost" data-rec-local-add>REC日・歌割をまとめて追加（JSON）</button>':'')+'<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';
  }
  function openConnection(){
   if(document.querySelector('[data-private-preparation-connection]'))return;
@@ -409,7 +417,7 @@
    if(localSource){
     // Keep the immutable, selected bytes as the source of truth. Never read a
     // remote source or acquire credentials for an explicitly local import.
-    if(operation.type!=='recording-song'||await PrivatePreparation.digest(localSource.raw)!==localSource.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
+    if(operation.type!==(localSource.session?'recording-addition':'recording-song')||await PrivatePreparation.digest(localSource.raw)!==localSource.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
     const fresh=await PrivatePreparation.validate(JSON.parse(localSource.raw),config.owner);
     const matched=fresh.operations.find(op=>op.id===operation.id);
     if(!matched||JSON.stringify(matched)!==JSON.stringify(operation))throw failure('PREPARATION_SOURCE_CHANGED');
@@ -479,7 +487,9 @@
   document.addEventListener(event,keepCurrentShow,{capture:true,once:true,passive:true});
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)keepCurrentShow();});
+ let retryAt=0,delay=0;
  async function receive(force=false){
+  if(Date.now()<retryAt)return {status:'throttled'};
   if(connectionPending)return {status:'busy'};
   if(force){manualPending=true;keepCurrentShow();}
   if(running)return {status:'busy'};
@@ -510,6 +520,7 @@
    const source=await readSource({...config,token,isActive:()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&sourceToken()===token,
     onProgress:progress=>{if(startupPhase==='ready'&&!document.hidden&&sourceToken()===token)setStatus({kind:'checking',phase:progress.phase});}});
    if(source.status!=='ready'){
+    if(['HTTP_429','RATE_LIMITED'].includes(source.code)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
     const code=source.code,stage=['identity','repository','contents','blob','relay'].includes(source.stage)?source.stage:undefined;setStatus({kind:code==='MISSING_TOKEN'?'missing-token':['OWNER_MISMATCH','REPOSITORY_NOT_PRIVATE','REPOSITORY_MISMATCH','HTTP_401','HTTP_403','HTTP_404'].includes(code)?'access':code==='UNSUPPORTED'?'unsupported':'offline',code,stage});
     return {status:status.kind,code};
    }
@@ -578,6 +589,7 @@
    const originals=originalSummary(manifest);setStatus({kind:count?'applied':conflicts?'conflict':'current',count,conflicts,...(count?{}:firstConflict||{}),sourceSha:source.sourceSha,originals});await reportResults(manifest,source.sourceSha,outcomes);return {status:status.kind,count,conflicts,originals};
   }catch(error){const code=error.preparationCode||error.code||'PREPARATION_CONFLICT';
    const reason=code==='DEFERRED'?waitingReason():undefined;
+   if(['HTTP_429','RATE_LIMITED'].includes(error.sourceCode)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
    setStatus({kind:code==='PREPARATION_SOURCE_RECHECK_FAILED'?'offline':code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code:error.sourceCode||code,stage:error.sourceStage,reason,operationTitle:currentOperation?.packet?.songs?.[0]?.title||currentOperation?.packet?.song?.title||currentOperation?.id});
    if(code==='DEFERRED')queueResume(reason);
    return {status:status.kind,code};
@@ -589,7 +601,7 @@
    if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);
   }
  }
- async function importFile(file){
+ async function importFile(file,session=false){
   if(running)return {status:'busy'};
   if(!ready()){setStatus({kind:'deferred',reason:waitingReason()});return {status:'deferred'};}
   running=true;const token=sourceToken();
@@ -600,16 +612,22 @@
    const manifest=await PrivatePreparation.validate(JSON.parse(raw),config.owner);
    // This entry point is deliberately lyrics-only: old schedules and LIVE
    // operations in an exported manifest must not run as a side effect.
-   const operations=manifest.operations.filter(op=>op.type==='recording-song');
+   const operations=manifest.operations.filter(op=>op.type===(session?'recording-addition':'recording-song'));
+   if(session){
+    if(operations.length!==1||manifest.operations.length!==1)throw failure('INVALID_MANIFEST');
+    if(S.plan?.slots?.some(x=>x.a0!=null&&x.a1==null))throw failure('ACTIVE_RECORDING');
+    const p=operations[0].packet;
+    if(!p.songs?.length||!p.songs.every(x=>x.recSession?.label&&x.lines?.length&&x.lines.every(l=>!l.t||l.parts?.length)&&p.plan?.slots?.some(y=>y.songId===x.id&&y.date?.replaceAll('-','/')===x.recSession.label)))throw failure('INVALID_RECORDING');
+   }
    if(!operations.length)throw failure('NO_RECORDING_SONGS');
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    let candidate=S;const pending=[];
-   for(const op of operations){const result=PrivatePreparation.apply(candidate,op);candidate=result.state;if(result.status!=='already-applied')pending.push(op);}
-   if(!pending.length){setStatus({kind:'current'});return {status:'current'};}
-   const titles=pending.map(op=>op.packet.song.title).join('、');
+   for(const op of operations){const result=PrivatePreparation.apply(candidate,op,operationAdapters(operations));candidate=result.state;if(result.status!=='already-applied')pending.push(op);}
+   if(!pending.length){if(!session)setStatus({kind:'current'});return {status:'current'};}
+   const titles=session?pending[0].packet.songs.map(x=>x.recSession.label+' '+x.title+' '+x.lines.length+'行').join('、')+' ／ '+pending[0].packet.plan.slots.map(y=>y.name+' '+y.place).join('、')+' の予定も追加':pending.map(op=>op.packet.song.title).join('、');
    if(!root.confirm('REC曲 '+pending.length+'曲（'+titles+'）をこの端末に追加します。\n既存の曲・録音・予定は保持し、ファイルは送信しません。\n追加しますか？'))return {status:'cancelled'};
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
-   const localSource=Object.freeze({raw,sha256:await PrivatePreparation.digest(raw)});
+   const localSource=Object.freeze({raw,session,sha256:await PrivatePreparation.digest(raw)});
    await establishOwner();if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    let count=0;for(const op of pending)if(await applyOne(op,token,null,localSource))count++;
    // Reveal newly added artists without changing the current song or take.
