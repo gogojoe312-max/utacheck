@@ -525,3 +525,14 @@ test('a dedicated read-only source login proves ownership to the result relay wi
  f.c.PreparationResults={...R,write:async()=>{throw Error('Read-only source credential must never PUT');},relayReport:async options=>{relayed++;assert.equal(options.token,READ_TOKEN);assert.equal(options.isActive(),true);assert.equal(options.report.operations[0].status,'applied');return {status:'confirmed',path:'utacheck/results/'+options.report.clientId+'.json',sequence:options.report.sequence};}};
  assert.equal((await f.c.PrivatePreparationUI.receive(true)).status,'applied');assert.equal(relayed,1);assert.equal(f.c.PrivatePreparationUI.getResultStatus().status,'confirmed');assert.equal(f.run('S.ghToken'),'');assert(!f.run('JSON.stringify(backupState())').includes(READ_TOKEN));
 });
+test('conflicting owner REC keeps dated lyrics separate',async()=>{
+ const f=await setup();f.run("S.recMode=true");
+ const before=clone(f.run('S'));
+ const packet={app:'utacheck-recording-addition',version:1,group:{id:'future-private',name:'Synthetic future REC',nopub:true},members:[],roster:[],
+ songs:[{id:'future-song',recSession:{label:'2031/2/3'},groupId:'future-private',title:'Synthetic future song',roster:[],blocks:{},lines:[{t:'Future lyric',parts:[],main:[],extra:[]}]}],
+ plan:{year:2031,timezone:'Asia/Tokyo',start:'11:00',slots:[{id:'future-slot',songId:'future-song',date:'2031-02-03',day:'2/3',at:660,min:75,kind:'member',name:'Synthetic upcoming singer',place:'Synthetic studio'}]}};
+ f.manifest.operations=[{id:'future-op',type:'recording-addition',packet,sha256:await Preparation.digest(packet,webcrypto)}];
+ const result=await f.c.PrivatePreparationUI.receive(true);
+ assert.deepEqual(clone(f.run('S')),before);
+ assert.ok(JSON.stringify(f.idb.snapshot()).includes('future-op'),JSON.stringify(result));
+});

@@ -171,6 +171,16 @@
   note.textContent=(persisted?'資料のみ端末に保存済み':'一時表示・未保存')+'。録音用の登録は保留中です。'+reason;
   card.append(note);bar.after(card);
  }
+ // Verify the private material independently of this device's schedule.
+ // The scratch state is never committed, and no receipt is created on S.
+ function validateReference(op){
+  PrivatePreparation.apply({groups:[],members:[],rsongs:[],songs:[],plan:{slots:[]}},op,operationAdapters([op]));
+ }
+ async function holdConflict(op,token,reason){
+  if(!ownerREC()||!token||sourceToken()!==token||op.type!=='recording-addition')return;
+  try{validateReference(op);}catch(_){return;}
+  await keepHeld(op,token,reason);
+ }
  async function keepHeld(op,token,reason){
   if(!ownerREC()||sourceToken()!==token||op.type!=='recording-addition'||!op.packet.group?.nopub||!op.packet.songs.every(x=>x.recSession?.label)||S.privatePreparations?.[op.id])return;
   held={op,token,reason,persisted:false};showHeld();
@@ -191,7 +201,7 @@
    if(!raw)return;
    const {op,reason}=JSON.parse(raw);
    if(op.type!=='recording-addition'||!op.packet.group?.nopub||await PrivatePreparation.digest(op.packet)!==op.sha256||held||!ownerREC()||sourceToken()!==token||S.privatePreparations?.[op.id])return;
-   PrivatePreparation.apply(S,op,operationAdapters([op]));
+   validateReference(op);
    held={op,token,reason,persisted:true};showHeld();
   }catch(_){}
  }
@@ -664,7 +674,12 @@
     ||op.type==='live-addition'&&op.packet.version===2||futureAddition(op));
    // Prioritize independent, private dated sessions before unrelated workbooks.
    const dated=op=>op.type==='recording-addition'&&op.packet.group?.nopub&&op.packet.songs?.every(song=>song.recSession?.label);
-   const pending=[...eligible.filter(dated),...eligible.filter(op=>!dated(op))];
+   const dateKey=op=>op.packet.plan?.slots?.[0]?.date||'';
+   const today=new Date(Date.now()+32400000).toISOString().slice(0,10);
+   const rank=op=>dateKey(op)>=today?0:1;
+   const blocked=unapplied.filter(op=>dated(op)&&!eligible.includes(op)&&dateKey(op)>=today);
+   if(blocked.length)await holdConflict(blocked[0],token,'進行中の録音予定を保持しています。');
+   const pending=[...eligible.filter(dated).sort((a,b)=>rank(a)-rank(b)),...eligible.filter(op=>!dated(op))];
    const receivedAt=Date.now();
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
@@ -684,6 +699,8 @@
      }
     }catch(error){
      if(['OPERATION_ID_REUSED','DEFERRED'].includes(error.preparationCode))throw error;
+     if(dated(operation)&&dateKey(operation)>=today)
+      await holdConflict(operation,token,'既存の予定・編集内容と競合したため、資料だけを表示しています。');
      outcomes[operation.id]={status:'held',code:error.preparationCode||'PREPARATION_CONFLICT'};
      if(!firstConflict)firstConflict={code:outcomes[operation.id].code,operationTitle:operation.packet?.songs?.[0]?.title||operation.packet?.song?.title||operation.id};
      conflicts++;continue;
