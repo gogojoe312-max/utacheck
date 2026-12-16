@@ -21,11 +21,13 @@ jobs:
           node-version: 22
       - name: Install isolated test browsers
         timeout-minutes: 10
-        run: bash scripts/install-test-browsers.sh
+        run: RUNNER_TEMP=/tmp bash scripts/install-test-browsers.sh
       - name: Verify behavior, received member data, save and reload
         env:
-          NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
-        run: node scripts/release-gate.cjs pre
+          NODE_PATH: /tmp/utacheck-browser/node_modules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          node scripts/release-gate.cjs pre
       - name: Preserve check results even on failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -49,11 +51,13 @@ jobs:
           path: release-evidence
       - name: Install isolated test browsers
         timeout-minutes: 10
-        run: bash scripts/install-test-browsers.sh
+        run: RUNNER_TEMP=/tmp bash scripts/install-test-browsers.sh
       - name: Check exact public assets and public member screens
         env:
-          NODE_PATH: ${{ runner.temp }}/utacheck-browser/node_modules
-        run: node scripts/release-gate.cjs post
+          NODE_PATH: /tmp/utacheck-browser/node_modules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          node scripts/release-gate.cjs post
       - name: Keep final result, logs and screenshots
         if: always()
         uses: actions/upload-artifact@v4
