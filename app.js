@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.107";
+const APP_VER = "16.41.58.108";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -7173,8 +7173,7 @@ function viewLive() {
   </div>
   ${memberReviewNav()}
   ${s ? blockBar(s) : ""}
-  ${S.recMode && s?.recSession?.id && !VIEW() && /コーラス・原盤歌割参照/.test(s.title)
-    ? '<div style="padding:6px 12px;font-size:13px;background:var(--panel2);line-height:1.4">原盤の担当を表示中 · コーラスの歌割は未登録<br>'+h(String(s.credit||"").split("｜").slice(1).join("｜"))+'</div>' : ""}
+  ${typeof scoreDesk !== "undefined" ? scoreDesk.html(s) : ""}
   <div class="scroll" style="position:relative">
     ${S.recMode ? '<div class="rec-current-cue"><span data-recording-current hidden></span></div>' : ""}
     <canvas id="ink" class="ink" style="pointer-events:${U.draw && !VIEW() ? "auto" : "none"};touch-action:${U.draw ? "none" : "auto"}"></canvas>
@@ -17498,3 +17497,64 @@ async function practiceSheets(so,rec){
  await show();
  }catch{error()}
 }
+
+// Supplemental scores stay on the owner's device, outside the recording ledger.
+const scoreDesk = (() => {
+ const digest='64bdd97ceacf96148764a746922b2df0e69e2b487eac0e125611efb2a27be85e';
+ let doc=null,selected={},zoom={},generation=0;
+ const valid=()=>S.recMode&&!VIEW()&&!preview&&recordingInboxCanWrite()&&U.view==='live'&&S.groups.some(g=>g.id===recSong()?.groupId&&g.nopub);
+ async function verify(buffer){
+  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength!==156006)throw Error();
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');
+  if(hash!==digest)throw Error();
+ }
+ function html(so){
+  if(!so?.recSession?.id||!valid()||!so.title.includes('コーラス・原盤歌割参照'))return '';
+  const candidate=so.credit?.includes('ガイド未確認');
+  if(!candidate&&!so.credit?.includes('ハモ・コーラスPDF'))return '';
+  const run=++generation;
+  queueMicrotask(()=>mount(run,so,candidate));
+  return '<section data-score-desk="'+run+'" style="flex:none;max-height:42dvh;overflow:auto;padding:5px 10px;background:var(--panel2);font-size:13px"><strong>'+(candidate?'候補譜 · 送付版未確認':'コーラス／ハモ')+'</strong>　下の担当は原盤用<div data-score-body></div></section>';
+ }
+ async function mount(run,so,candidate){
+  const box=document.querySelector('[data-score-desk="'+run+'"] [data-score-body]');
+  if(!box)return;
+  const current=()=>box.isConnected&&run===generation&&valid()&&recSong()?.id===so.id;
+  const key='local-rec-score:'+S.deviceId+':'+digest;
+  function choose(message){
+   box.replaceChildren();const file=document.createElement('input');file.type='file';file.accept='application/pdf';file.hidden=true;
+   const btn=document.createElement('button');btn.className='chip';btn.textContent=message;btn.onclick=()=>file.click();
+   file.onchange=async()=>{try{
+    const f=file.files[0];if(!f)return;if(f.size!==156006)throw Error();
+    const bytes=await f.arrayBuffer();await verify(bytes);if(!current())return;
+    await idbPut(key,bytes);await verify(await idbGet(key));if(current())mount(run,so,candidate);
+   }catch{if(current())choose('保存できません · REC-score.pdf を選択');}};
+   box.append(btn,file);
+  }
+  try{
+   if(!doc){
+    const bytes=await idbGet(key);if(!current())return;
+    if(!bytes)return choose('REC-score.pdf を読み込む');
+    await verify(bytes);pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';
+    const loaded=await pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;
+    if(!current()){loaded.destroy();return;}doc=loaded;
+   }
+   const lo=candidate?13:1,hi=candidate?32:12;
+   const n=selected[so.id]||lo;
+   const bar=document.createElement('div');bar.style.cssText='display:flex;gap:6px;align-items:center;position:sticky;top:0;background:var(--panel2)';
+   function control(label,fn,off=false){const b=document.createElement('button');b.className='chip';b.textContent=label;b.disabled=off;b.onclick=()=>{if(current()){fn();mount(run,so,candidate)}};bar.append(b)}
+   control('‹',()=>selected[so.id]=n-1,n===lo);
+   bar.append(document.createTextNode((n-lo+1)+' / '+(hi-lo+1)));
+   control('›',()=>selected[so.id]=n+1,n===hi);
+   if(!candidate){control('コーラス',()=>selected[so.id]=1);control('ハモ',()=>selected[so.id]=2)}
+   control(zoom[so.id]?'縮小':'拡大',()=>zoom[so.id]=!zoom[so.id]);
+   box.replaceChildren(bar);
+   const page=await doc.getPage(n);if(!current()||!bar.isConnected)return;
+   const viewport=page.getViewport({scale:2.5}),canvas=document.createElement('canvas');
+   canvas.width=viewport.width;canvas.height=viewport.height;canvas.style.cssText='display:block;width:'+(zoom[so.id]?200:100)+'%;background:white';
+   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+   if(current()&&bar.isConnected){box.append(canvas);box.parentElement.scrollTo(0,0)}
+  }catch{if(current())choose('譜面を再読込 · REC-score.pdf');}
+ }
+ return {html};
+})();
