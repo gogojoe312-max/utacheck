@@ -12,11 +12,15 @@ concurrency:
 jobs:
   preflight:
     runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.56.1-noble
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Install isolated test browsers
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: bash scripts/install-test-browsers.sh
       - name: Verify behavior, received member data, save and reload
         env:
@@ -32,15 +36,19 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: preflight
     runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.56.1-noble
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           name: preflight-evidence
           path: release-evidence
       - name: Install isolated test browsers
-        timeout-minutes: 6
+        timeout-minutes: 10
         run: bash scripts/install-test-browsers.sh
       - name: Check exact public assets and public member screens
         env:

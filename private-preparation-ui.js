@@ -139,6 +139,10 @@
   return '進行アプリの資料を、録音・入力をしていないときに自動で確認します。';
  }
  // Owner-only reference for a rejected session. Never part of LIVE or the editor ledger.
+ // A day packet is a private, read-only source. It never replaces a take,
+ // a manual edit or a full editor slot. Migrate the old pointer lazily.
+ const dayPrefix='private-preparation:day:v2:';
+ async function dayKey(){return dayPrefix+await PrivatePreparation.digest([config.owner,S.deviceId||'']);}
  const pendingKey='private-preparation:held-rec:v1';
  let held=null,referenceBatch=[];
  function sameSession(a,b){return a.packet.plan.slots[0]?.date===b.packet.plan.slots[0]?.date&&a.packet.songs[0]?.recArtist===b.packet.songs[0]?.recArtist;}
@@ -149,23 +153,26 @@
   const old=bar.parentElement.querySelector('[data-rec-reference]');
   if(!held||held.token!==sourceToken()){old?.remove();return;}
   const {ops,persisted,reason}=held;
-  const pending=ops.filter(op=>!S.privatePreparations?.[op.id]);
+  const pending=ops.filter(op=>!S.privatePreparations?.[op.id]||!op.packet.songs.every(song=>S.rsongs?.some(x=>x.id===song.id)));
   if(!pending.length){old?.remove();return;}
   const signature=pending.map(op=>op.sha256).join(':')+persisted+reason;
   if(old?.dataset.recReference===signature)return;
   old?.remove();
   const card=document.createElement('section');card.className='card';card.dataset.recReference=signature;
+  const heading=document.createElement('h4');
+  heading.textContent=pending[0].packet.plan.slots[0].date+' ｜ REC資料 '+pending.reduce((n,o)=>n+o.packet.songs.length,0)+'件（参照用）';
+  card.append(heading);
   for(const op of pending){
   const names=new Map(op.packet.members.map(m=>[m.id,String(m.name).split('（')[0]]));
   for(const song of op.packet.songs){
    const d=document.createElement('details'),h=document.createElement('summary');
    h.textContent=song.recSession.label+'　'+song.title+'　'+song.lines.length+'行 ｜ 歌詞・歌割';
    h.style.cssText='color:var(--accent);font-weight:bold;padding:10px 0';
-   d.append(h);
+   d.dataset.recReferenceSong=song.id;d.append(h);
    for(const line of song.lines){
     if(!line.t)continue;
     const row=document.createElement('div'),who=document.createElement('b');
-    who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||'未登録';
+    who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||line.label||'未登録';
     who.style.cssText='display:block;color:var(--accent);font-size:13px';
     row.style.cssText='padding:8px 0;border-top:1px solid #8884;overflow-wrap:anywhere';
     row.append(who,document.createTextNode(line.t));d.append(row);
@@ -174,7 +181,7 @@
   }}
   const note=document.createElement('p');note.className='note';
   note.textContent=(persisted?'資料のみ端末に保存済み':'一時表示・未保存')+'。録音用の登録は保留中です。'+reason;
-  card.append(note);bar.after(card);
+  card.append(note);const shelf=bar.parentElement.querySelector('[data-rec-day-shelf]');if(shelf)shelf.append(card);else bar.after(card);
  }
  // Verify the private material independently of this device's schedule.
  // The scratch state is never committed, and no receipt is created on S.
@@ -195,11 +202,15 @@
   }
   held={ops,token,reason,persisted:false};showHeld();
   try{
-   const key=pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']);
+   const index=await dayKey(),date=op.packet.plan.slots[0].date;
+   const key=index+':'+date+':'+await PrivatePreparation.digest(ops.map(x=>x.sha256));
    const raw=JSON.stringify({ops,reason});
    if(!ownerREC()||sourceToken()!==token)return;
-   await idbPut(key,raw);
-   if(await idbGet(key)===raw&&held?.ops===ops){held.persisted=true;showHeld();}
+   if(await idbGet(key)!==raw)await idbPut(key,raw);
+   if(await idbGet(key)!==raw||held?.ops!==ops||!ownerREC()||sourceToken()!==token)return;
+   const pointer=JSON.stringify({date,key});
+   await idbPut(index,pointer);
+   if(await idbGet(index)===pointer&&held?.ops===ops){held.persisted=true;showHeld();}
   }catch(_){}
  }
  async function restoreHeld(){
@@ -207,7 +218,13 @@
   if(held)return showHeld();
   const token=sourceToken();
   try{
-   const raw=await idbGet(pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']));
+   const index=await dayKey(),pointer=await idbGet(index);
+   let raw;
+   if(pointer){
+    const {date,key}=JSON.parse(pointer);
+    if(typeof key==='string'&&key.startsWith(index+':'+date+':'))raw=await idbGet(key);
+   }
+   if(!raw)raw=await idbGet(pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']));
    if(!raw)return;
    const box=JSON.parse(raw),ops=box.ops||[box.op];
    if(!Array.isArray(ops)||!ops.length||ops.length>100)return;
@@ -599,25 +616,42 @@
  const resultKey='private-preparation:results:v1';
  let resultDelivery={status:'waiting'};
  async function reportResults(manifest,sourceSha,outcomes={}){
-  if(!root.PreparationResults||!dedicatedToken&&!root.ProgressPreparationSource?.report)return;
+  if(!root.PreparationResults||!dedicatedToken&&!relayToken&&!root.ProgressPreparationSource?.report)return;
   try{
-   if(!ready())return;
-   const savedRaw=await loadRaw();if(!ready())return;
+   const startToken=sourceToken();
+   const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken;
+   if(!activeReport())return;
+   const savedRaw=await loadRaw();if(!activeReport())return;
    const state=JSON.parse(savedRaw);
    if(JSON.stringify(state.privatePreparations||{})!==JSON.stringify(S.privatePreparations||{})||JSON.stringify(state.recordingUpdateHeads||{})!==JSON.stringify(S.recordingUpdateHeads||{}))throw failure('RESULT_SAVE_UNVERIFIED');
    let box=await idbGet(resultKey);
    if(box&&(!/^device-[a-f0-9]{32}$/.test(box.clientId)||!Number.isSafeInteger(box.sequence)||box.sequence<0))throw failure('RESULT_STORAGE_UNVERIFIED');
    if(!box){const bytes=crypto.getRandomValues(new Uint8Array(16));box={clientId:'device-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''),sequence:0};}
    const report=root.PreparationResults.build({state,manifest,sourceSha,clientId:box.clientId,sequence:box.sequence+1,appVersion:APP_VER,outcomes});
+   // Only assert list presence after a durable read and a real owner list render.
+   if(ownerREC()&&document.querySelector?.('[data-settings-panel="rec-materials"]')){
+    const visible=new Set(Array.from(document.querySelectorAll('[data-rec-song]'),el=>el.dataset.recSong));
+    const refs=new Set(Array.from(document.querySelectorAll('[data-rec-reference-song]'),el=>el.dataset.recReferenceSong));
+    const byId=new Map(manifest.operations.map(op=>[op.id,op]));
+    for(const result of report.operations){
+     const op=byId.get(result.id);
+     if(op?.type!=='recording-addition'||!op.packet.group?.nopub||!op.packet.songs.every(x=>x.recSession?.label))continue;
+     const songs=op.packet.songs,stored=songs.every(x=>state.rsongs?.some(y=>y.id===x.id&&y.lines?.length));
+     if(result.status==='applied'){
+      if(!stored){result.status='held';delete result.appliedAt;result.code='REC_ROWS_MISSING';}
+      else result.code=songs.every(x=>visible.has(x.id))?'REC_LIST_PRESENT':'REC_LIST_NOT_SHOWN';
+     }else if(songs.every(x=>refs.has(x.id))&&!outcomes[op.id])result.code='REC_REFERENCE_ONLY';
+    }
+   }
    const identity={...report};delete identity.sequence;delete identity.observedAt;
    const digest=await PrivatePreparation.digest(identity);
    if(box.digest!==digest){box={clientId:box.clientId,sequence:box.sequence+1,digest,report};await idbPut(resultKey,box);if(JSON.stringify(await idbGet(resultKey))!==JSON.stringify(box))throw failure('RESULT_STORAGE_UNVERIFIED');}
    if(box.confirmed===box.digest){resultDelivery={status:'confirmed',path:'utacheck/results/'+box.clientId+'.json',sequence:box.sequence};return;}
-   if(!ready())return;
-   const proofToken=sourceToken(),options={report:box.report,isActive:()=>ready()&&!VIEW()&&!preview&&sourceToken()===proofToken};
+   if(!activeReport())return;
+   const proofToken=startToken,options={report:box.report,isActive:activeReport};
    // The dedicated credential is read-only. It may prove the owner to the
    // existing server, but must never perform a repository PUT itself.
-   const response=dedicatedToken?await root.PreparationResults.relayReport({...options,token:dedicatedToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
+   const response=dedicatedToken||relayToken&&proofToken===relayToken?await root.PreparationResults.relayReport({...options,token:proofToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
@@ -718,9 +752,13 @@
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
    await establishOwner();if(sourceToken()!==token)throw failure('DEFERRED');
    let count=0,conflicts=0,addedRecording=false,firstConflict=null;const outcomes={};
+   let checkedREC=false;
    for(const operation of pending.filter(op=>op.type!=='original-excel')){
     // Check each independent addition against the current device. An older
     // conflicting packet must not keep a later, unrelated session out forever.
+    if(!checkedREC&&!dated(operation)&&addedRecording&&S.recMode){
+     checkedREC=true;U.recArtistFilter='';render();await reportResults(manifest,source.sourceSha,outcomes);
+    }
     currentOperation=operation;let preparedLiveSongs;
     try{
      try{PrivatePreparation.apply(S,operation,operationAdapters(manifest.operations));}
@@ -759,6 +797,8 @@
      }
     }
    }
+   // Confirm REC before potentially slow or conflicting workbook imports.
+   if(!checkedREC&&addedRecording&&S.recMode){U.recArtistFilter='';render();await reportResults(manifest,source.sourceSha,outcomes);}
    // The playable set is saved. Open it before background workbook attachments or reporting.
    if(openAddedShow())await saveNow();
    const currentTitles=new Set((S.songs||[]).filter(so=>so.showId===S.showId).map(so=>String(so.title).normalize('NFKC').replace(/\s/g,'')));
@@ -774,8 +814,10 @@
    if(['HTTP_429','RATE_LIMITED'].includes(error.sourceCode)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
    setStatus({kind:code==='PREPARATION_SOURCE_RECHECK_FAILED'?'offline':code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code:error.sourceCode||code,stage:error.sourceStage,reason,operationTitle:currentOperation?.packet?.songs?.[0]?.title||currentOperation?.packet?.song?.title||currentOperation?.id});
    if(code==='DEFERRED')queueResume(reason);
-   if(reportSource&&currentOperation&&code==='LOCAL_SAVE_UNCONFIRMED'&&sourceToken()===token&&ready()){
-    await reportResults(reportSource.manifest,reportSource.sha,{[currentOperation.id]:{status:'held',code}});
+   if(reportSource&&sourceToken()===token&&ownerREC()&&code!=='SAVE_UNVERIFIED'){
+    const reason=/^[A-Z][A-Z_0-9]{0,79}$/.test(code)?code:'REC_SAVE_PENDING';
+    await reportResults(reportSource.manifest,reportSource.sha,currentOperation?{[currentOperation.id]:{status:'held',code:reason}}:{});
+
    }
    return {status:status.kind,code};
   }finally{

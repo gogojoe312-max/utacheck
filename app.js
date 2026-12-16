@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.103";
+const APP_VER = "16.41.58.104";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -9669,6 +9669,7 @@ function viewSetupRec() {
     ${recordingGroupSelector()}
     <h4 class="head">曲</h4>
     ${recordingBrowseControlsHTML()}
+    <div data-rec-day-shelf></div>
     ${list || `<p class="note">曲がありません</p>`}
     <div class="card"><button class="primary" data-act="rpick">歌割り・歌詞ファイルを読み込む（Word/PDF/Excel）</button><button class="ghost" data-act="excel-reattach-all">元Excelをまとめてリンク</button>${typeof PrivatePreparationUI !== "undefined" ? PrivatePreparationUI.settingsHTML() : ""}</div>
 
