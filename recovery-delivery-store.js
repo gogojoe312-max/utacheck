@@ -77,7 +77,9 @@
       if(typeof expectedSlotsRaw!=='string'||(typeof expectedHoldRaw!=='string'&&!(allowMissingHold&&expectedHoldRaw===undefined))
         ||(expectedLegacyRaw!==undefined&&expectedLegacyRaw!==null&&typeof expectedLegacyRaw!=='string')
         ||!Array.isArray(options.remoteCopies))fail('candidate-invalid');
-      checkedObject(nextStateRaw,'candidate-invalid',true);
+      // Local owner REC edits use the editor limit. Remote recovery stays bounded separately.
+      const localREC=options.localRecordingEdit===true&&allowMissingHold&&options.remoteCopies.length===0;
+      checkedObject(nextStateRaw,'candidate-invalid',true,localREC?MAX_EDITOR_BYTES:MAX_BYTES);
       checkedObject(originalStateRaw,'candidate-invalid',false,MAX_EDITOR_BYTES);
       if(expectedHoldRaw!==undefined)checkedHold(expectedHoldRaw);
       const remoteCopies=options.remoteCopies.map(value=>{

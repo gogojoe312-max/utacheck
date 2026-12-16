@@ -381,3 +381,14 @@ test('unpacked editor original above 20 MiB is preserved while packed next-state
  assert.equal(result.status,'committed');assert.equal(f.idb.record(API.PREFIX+'editor:'+sha(raw)),raw);
  const tooLarge=fixture({nextStateRaw:raw});const before=tooLarge.idb.snapshot();const refused=await API.commit(tooLarge.options);assert.equal(refused.status,'rejected');assert.equal(refused.reason,'candidate-invalid');assert.deepEqual(tooLarge.idb.snapshot(),before);
 });
+
+test('owner REC can retain a large existing editor, without expanding remote reconnection',async()=>{
+ const raw=JSON.stringify(state({rsongs:[],preservedLarge:'x'.repeat(21*1024*1024)}));
+ const f=fixture({nextStateRaw:raw});
+ const options={...f.options,remoteCopies:[],localRecordingEdit:true,allowMissingHold:true};
+ const result=await API.commit(options);
+ assert.equal(result.status,'committed');
+ assert.equal(f.idb.record('state:'+result.slot).txt,raw);
+ const g=fixture({nextStateRaw:raw});
+ rejected(await API.commit({...g.options,localRecordingEdit:true,allowMissingHold:true,remoteCopies:[{gistId:gistA,raw:'{}'}]}),'candidate-invalid');
+});

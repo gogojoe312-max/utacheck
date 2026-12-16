@@ -140,17 +140,22 @@
  }
  // Owner-only reference for a rejected session. Never part of LIVE or the editor ledger.
  const pendingKey='private-preparation:held-rec:v1';
- let held=null;
+ let held=null,referenceBatch=[];
+ function sameSession(a,b){return a.packet.plan.slots[0]?.date===b.packet.plan.slots[0]?.date&&a.packet.songs[0]?.recArtist===b.packet.songs[0]?.recArtist;}
  function ownerREC(){return typeof S!=='undefined'&&S.recMode&&recordingInboxCanWrite()&&!VIEW()&&!preview&&recordingInboxOwner?.canWrite;}
  function showHeld(){
   const bar=document.querySelector?.('[data-rec-toolbar]');
   if(!bar||!ownerREC())return;
   const old=bar.parentElement.querySelector('[data-rec-reference]');
-  if(!held||S.privatePreparations?.[held.op.id]||held.token!==sourceToken()){old?.remove();return;}
-  const {op,persisted,reason}=held;
-  if(old?.dataset.recReference===op.sha256+persisted)return;
+  if(!held||held.token!==sourceToken()){old?.remove();return;}
+  const {ops,persisted,reason}=held;
+  const pending=ops.filter(op=>!S.privatePreparations?.[op.id]);
+  if(!pending.length){old?.remove();return;}
+  const signature=pending.map(op=>op.sha256).join(':')+persisted+reason;
+  if(old?.dataset.recReference===signature)return;
   old?.remove();
-  const card=document.createElement('section');card.className='card';card.dataset.recReference=op.sha256+persisted;
+  const card=document.createElement('section');card.className='card';card.dataset.recReference=signature;
+  for(const op of pending){
   const names=new Map(op.packet.members.map(m=>[m.id,String(m.name).split('（')[0]]));
   for(const song of op.packet.songs){
    const d=document.createElement('details'),h=document.createElement('summary');
@@ -166,7 +171,7 @@
     row.append(who,document.createTextNode(line.t));d.append(row);
    }
    card.append(d);
-  }
+  }}
   const note=document.createElement('p');note.className='note';
   note.textContent=(persisted?'資料のみ端末に保存済み':'一時表示・未保存')+'。録音用の登録は保留中です。'+reason;
   card.append(note);bar.after(card);
@@ -183,13 +188,18 @@
  }
  async function keepHeld(op,token,reason){
   if(!ownerREC()||sourceToken()!==token||op.type!=='recording-addition'||!op.packet.group?.nopub||!op.packet.songs.every(x=>x.recSession?.label)||S.privatePreparations?.[op.id])return;
-  held={op,token,reason,persisted:false};showHeld();
+  const ops=[op];
+  for(const other of referenceBatch){
+   if(other.id===op.id||S.privatePreparations?.[other.id])continue;
+   try{validateReference(other);if(sameSession(op,other))ops.push(other);}catch(_){}
+  }
+  held={ops,token,reason,persisted:false};showHeld();
   try{
    const key=pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']);
-   const raw=JSON.stringify({op,reason});
+   const raw=JSON.stringify({ops,reason});
    if(!ownerREC()||sourceToken()!==token)return;
    await idbPut(key,raw);
-   if(await idbGet(key)===raw&&held?.op===op){held.persisted=true;showHeld();}
+   if(await idbGet(key)===raw&&held?.ops===ops){held.persisted=true;showHeld();}
   }catch(_){}
  }
  async function restoreHeld(){
@@ -199,10 +209,14 @@
   try{
    const raw=await idbGet(pendingKey+':'+await PrivatePreparation.digest([config.owner,S.deviceId||'']));
    if(!raw)return;
-   const {op,reason}=JSON.parse(raw);
-   if(op.type!=='recording-addition'||!op.packet.group?.nopub||await PrivatePreparation.digest(op.packet)!==op.sha256||held||!ownerREC()||sourceToken()!==token||S.privatePreparations?.[op.id])return;
-   validateReference(op);
-   held={op,token,reason,persisted:true};showHeld();
+   const box=JSON.parse(raw),ops=box.ops||[box.op];
+   if(!Array.isArray(ops)||!ops.length||ops.length>100)return;
+   for(const op of ops){
+    if(op.type!=='recording-addition'||!op.packet.group?.nopub||await PrivatePreparation.digest(op.packet)!==op.sha256)return;
+    validateReference(op);
+   }
+   if(held||!ownerREC()||sourceToken()!==token)return;
+   held={ops,token,reason:box.reason,persisted:true};showHeld();
   }catch(_){}
  }
  function setStatus(value){
@@ -567,11 +581,11 @@
    }
    const nextRaw=JSON.stringify(packState(next));recoveryValidateCloudState(JSON.parse(nextRaw));
    const stored=await RecoveryDeliveryStore.commit({database:()=>DB,hash:backupDigest,isActive:active,readLegacy:()=>localStorage.getItem(KEY),expectedLegacyRaw:legacy,
-    expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[]});
+    expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[],localRecordingEdit:operation.type==='recording-addition'||operation.type==='recording-update'});
    committed=stored.committed===true;
    if(stored.status!=='committed'||!active()){
     if(!committed&&active()&&stored.reason!=='cancelled'&&stored.reason!=='storage-changed'&&operation.type==='recording-addition'){
-     const why={'candidate-invalid':'保存形式・サイズを確認してください。','storage-read':'保存領域の読込エラー。','preservation-failed':'既存記録の保全に失敗しました。','immutable-conflict':'保全記録が一致しません。','hold-invalid':'保護設定を確認してください。'}[stored.reason]||'保存確認エラー。';
+     const why={'candidate-invalid':(new TextEncoder().encode(nextRaw).length>100*1024*1024?'更新後のデータが100 MiBを超えています。':'保存データの検証で停止しました。'),'storage-read':'保存領域の読込エラー。','preservation-failed':'既存記録の保全に失敗しました。','immutable-conflict':'保全記録が一致しません。','hold-invalid':'保護設定を確認してください。'}[stored.reason]||'保存確認エラー。';
      await keepHeld(operation,token,why);
     }
     throw failure(committed?'SAVE_UNVERIFIED':stored.reason==='cancelled'&&stateRevision===revision&&JSON.stringify(S)===original?'DEFERRED':'LOCAL_SAVE_UNCONFIRMED');
@@ -677,6 +691,7 @@
    const dateKey=op=>op.packet.plan?.slots?.[0]?.date||'';
    const today=new Date(Date.now()+32400000).toISOString().slice(0,10);
    const rank=op=>dateKey(op)>=today?0:1;
+   referenceBatch=unapplied.filter(dated);
    const blocked=unapplied.filter(op=>dated(op)&&!eligible.includes(op)&&dateKey(op)>=today);
    if(blocked.length)await holdConflict(blocked[0],token,'進行中の録音予定を保持しています。');
    const pending=[...eligible.filter(dated).sort((a,b)=>rank(a)-rank(b)),...eligible.filter(op=>!dated(op))];
@@ -743,7 +758,7 @@
    if(code==='DEFERRED')queueResume(reason);
    return {status:status.kind,code};
   }finally{
-   running=false;
+   referenceBatch=[];running=false;
    if(changedLiveDelivery && typeof schedulePush==='function')schedulePush();
    openAddedShow();
    if(['current','applied','conflict'].includes(status.kind))keepCurrentShow();
@@ -821,5 +836,3 @@
  function start(){if(started)return;started=true;setInterval(()=>{void receive();},10000);setTimeout(()=>{void receive();},1200);navigator.serviceWorker?.addEventListener?.('controllerchange',()=>{lastAttempt=0;void receive();});window.addEventListener('online',()=>{lastAttempt=0;void receive();});document.addEventListener('visibilitychange',()=>{if(!document.hidden){lastAttempt=0;void receive();}});}
  root.PrivatePreparationUI=Object.freeze({settingsHTML,receive,readOriginalExcelPackets,importFile,connectReadCredential,start,isReceiving:()=>running,isApplying:()=>applying,getStatus:()=>({...status}),getResultStatus:()=>({...resultDelivery})});start();
 })(globalThis);
-
-
