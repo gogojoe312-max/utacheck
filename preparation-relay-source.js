@@ -66,7 +66,7 @@
     if(!object(value)||value.status!=='ready'||value.sourcePath!==PATH||!/^[a-f0-9]{40}$/.test(value.sourceSha||'')||!object(value.manifest))throw failure('INVALID_RESPONSE');
     const manifest=value.manifest;
     if(manifest.app!=='utacheck-private-preparation'||manifest.version!==1||manifest.owner!==OWNER||!Array.isArray(manifest.operations))throw failure('INVALID_MANIFEST');
-    check();return {status:'ready',manifest,...(value.scoreCue?{scoreCue:value.scoreCue}:{}),sourceSha:value.sourceSha,sourcePath:PATH};
+    check();return {status:'ready',manifest,...(value.recMarks?{recMarks:value.recMarks}:{}),sourceSha:value.sourceSha,sourcePath:PATH};
    }catch(error){problem=signal?.aborted?'ABORTED':timedOut?'TIMEOUT':error?.relayCode||'FETCH_FAILED';}
    finally{
     clearTimeout(timer);clearTimeout(slowTimer);signal?.removeEventListener('abort',abort);controller.abort();

@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.109";
+const APP_VER = "16.41.58.110";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -4909,7 +4909,7 @@ function recordingBarRows(so) {
       if (Number.isSafeInteger(override?.at) && override.at > 0 || Number.isSafeInteger(override?.bars) && override.bars > 0) counted = true;
       if (!eligible || !counted) return { ...segment, number: null };
       if (segment.at != null) next = segment.at;
-      const number = next;
+      const number = typeof lyricCues!=="undefined" && lyricCues.scoped(so) && segment.at==null ? null : next;
       next += segment.bars;
       return { ...segment, number };
     });
@@ -7116,7 +7116,7 @@ function viewLive() {
           style="${st2 ? `color:${st2 === "need" ? "var(--bad)" : "#F0B23C"}` : ""}">${S.recMode && l.tag ? `<b class="tagmk">${h(l.tag)}</b>` : ""}${l.cut ? `<b class="cutmk">カット</b>` : ""}${VIEW() && st2 === "changed" ? '<b class="member-change-badge">歌割変更</b>' : ""}${S.recMode && firstSegment?.index ? h((firstSegment.sec ? firstSegment.sec + " " : "") + (S.recBars && firstSegment.number != null ? firstSegment.number : "")) + recordingAssignmentBadge(s,i,true) : labelHTML(s, i)}</button>
         <div class="brk ${gp[i]}"></div>
         <div class="grow" style="min-width:0">
-          <div class="txt" data-l="${i}" style="font-size:${S.size + 6}px;line-height:${S.lyricLineHeight === 1.8 ? 1.8 : S.lyricLineHeight === 1.5 ? 1.5 : 1.6}">${cells}</div>${pills}
+          ${typeof lyricCues!=="undefined" ? lyricCues.html(s,i) : ""}<div class="txt" data-l="${i}" style="font-size:${S.size + 6}px;line-height:${S.lyricLineHeight === 1.8 ? 1.8 : S.lyricLineHeight === 1.5 ? 1.5 : 1.6}">${cells}</div>${pills}
         </div></div>`;
     }).join("");
     if (S.recMode && recordingSingerFilter(s) && !body.trim()) body = '<p class="note rec-singer-empty">このセクションに'+(recordingSingerFilter(s) === "solo" ? "ソロ" : "ユニゾン")+'はありません。</p>';
@@ -7173,7 +7173,7 @@ function viewLive() {
   </div>
   ${memberReviewNav()}
   ${s ? blockBar(s) : ""}
-  ${typeof scoreDesk !== "undefined" ? scoreDesk.html(s) : ""}
+  ${typeof lyricCues !== "undefined" ? lyricCues.summary(s) : ""}
   <div class="scroll" style="position:relative">
     ${S.recMode ? '<div class="rec-current-cue"><span data-recording-current hidden></span></div>' : ""}
     <canvas id="ink" class="ink" style="pointer-events:${U.draw && !VIEW() ? "auto" : "none"};touch-action:${U.draw ? "none" : "auto"}"></canvas>
@@ -7278,7 +7278,7 @@ function viewOverview(s) {
         ${numberedRows[i].map(segment => `${segment.sec ? `<div class="secdiv" id="sec-${h(segment.sec)}"><span>${h(segment.sec)}</span></div>` : ""}<button class="ovw ${recLineFocus(s, i)}${l.add ? " lnadd" : ""}${S.recMode && l.skip ? " lnskip" : ""}${l.cut ? " lncut" : ""}" data-act="jumpline" data-i="${i}" data-segment="${segment.index}"
           style="${vtColor(vtOf(l)) ? `box-shadow:inset 3px 0 0 ${vtColor(vtOf(l))}` : ""}">
           <span class="ovwn">${l.tag && !segment.index ? `<b class="tagmk">${h(l.tag)}</b>` : ""}${S.recBars && segment.number != null ? segment.number : ""}</span>
-          <span>${l.add && !segment.index ? "（" : ""}${h(segment.text)}${l.add && segment.index === numberedRows[i].length - 1 ? "）" : ""}</span></button>`).join("")}`;
+          <span>${!segment.index&&typeof lyricCues!=="undefined"?lyricCues.html(s,i):""}${l.add && !segment.index ? "（" : ""}${h(segment.text)}${l.add && segment.index === numberedRows[i].length - 1 ? "）" : ""}</span></button>`).join("")}`;
     };
     const brks = (s.colBreaks || []).filter((x) => x > 0 && x < s.lines.length);
     if (nc > 1 && brks.length) {
@@ -17498,93 +17498,56 @@ async function practiceSheets(so,rec){
  }catch{error()}
 }
 
-// Supplemental scores stay on the owner's device, outside the recording ledger.
-const scoreDesk = (() => {
- const digest='64bdd97ceacf96148764a746922b2df0e69e2b487eac0e125611efb2a27be85e';
- let doc=null,selected={},zoom={},generation=0;
- const valid=()=>S.recMode&&!VIEW()&&!preview&&recordingInboxCanWrite()&&U.view==='live'&&S.groups.some(g=>g.id===recSong()?.groupId&&g.nopub);
- async function verify(buffer){
-  if(!(buffer instanceof ArrayBuffer)||buffer.byteLength!==156006)throw Error();
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join('');
-  if(hash!==digest)throw Error();
+
+// Private session annotations never enter the song, sharing or recording ledger.
+const lyricCues=(()=>{
+ const pin='ac2cb9c6fe9f35e6211e39d35e6aeafa7f780149d326eb740d5f2c3afb3eaa56';
+ const key=()=> 'local-rec-marks:'+S.deviceId+':'+pin;
+ let memory,loading;
+ function scoped(s){
+  return !!(s?.recSession?.label==='2026/12/17'&&s.recSession.id?.endsWith('20261217')&&S.recMode&&!VIEW()&&!preview&&recordingInboxCanWrite()&&S.groups?.some(g=>g.id===s.groupId&&g.nopub));
  }
- function html(so){
-  if(!so?.recSession?.id||!valid()||!so.title.includes('コーラス・原盤歌割参照'))return '';
-  const candidate=so.credit?.includes('ガイド未確認');
-  if(!candidate&&!so.credit?.includes('ハモ・コーラスPDF'))return '';
-  const run=++generation;
-  queueMicrotask(()=>mount(run,so,candidate));
-  return '<section data-score-desk="'+run+'" style="flex:none;max-height:42dvh;overflow:auto;padding:5px 10px;background:var(--panel2);font-size:13px"><strong>'+(candidate?'候補譜 · 送付版未確認':'コーラス／ハモ')+'</strong>　下の担当は原盤用<div data-score-cue></div><div data-score-body></div></section>';
+ function signature(t){
+  let n=2166136261;
+  for(const c of String(t||'').normalize('NFC').replace(/\s/g,''))n=Math.imul(n^c.codePointAt(0),16777619);
+  return n>>>0;
  }
- async function mount(run,so,candidate){
-  const box=document.querySelector('[data-score-desk="'+run+'"] [data-score-body]');
-  if(!box)return;
-  if(!candidate)void showCue();
-  const current=()=>box.isConnected&&run===generation&&valid()&&recSong()?.id===so.id;
-  const key='local-rec-score:'+S.deviceId+':'+digest;
-  function choose(message){
-   box.replaceChildren();const file=document.createElement('input');file.type='file';file.accept='application/pdf';file.hidden=true;
-   const btn=document.createElement('button');btn.className='chip';btn.textContent=message;btn.onclick=()=>file.click();
-   file.onchange=async()=>{try{
-    const f=file.files[0];if(!f)return;if(f.size!==156006)throw Error();
-    const bytes=await f.arrayBuffer();await verify(bytes);if(!current())return;
-    await idbPut(key,bytes);await verify(await idbGet(key));if(current())mount(run,so,candidate);
-   }catch{if(current())choose('保存できません · REC-score.pdf を選択');}};
-   box.append(btn,file);
+ async function accept(data,manifest,cacheKey=key()){
+  try{
+   if(!Array.isArray(data)||data.length!==6)return;
+   const bytes=new TextEncoder().encode(JSON.stringify(data));
+   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+   if(hash!==pin||cacheKey!==key()||!recordingInboxCanWrite()||VIEW()||preview)return;
+   if(manifest&&!data.every(m=>manifest.operations.some(o=>o.packet?.songs?.some(s=>s.id===m.id&&s.lines.length===m.rows.length))))return;
+   const refresh=memory?.key!==cacheKey;
+   memory={key:cacheKey,songs:new Map(data.map(m=>[m.id,m.rows]))};
+   if(refresh&&U.view==='live'&&scoped(recSong()))render();
+   if(manifest)await idbPut(cacheKey,data);
+  }catch{}
+ }
+ function rows(s){
+  if(!scoped(s))return;
+  const k=key();
+  if(memory?.key===k)return memory.songs.get(s.id);
+  if(loading!==k){
+   loading=k;Promise.resolve().then(()=>idbGet(k)).then(d=>accept(d,null,k)).catch(()=>{});
   }
-  try{
-   if(!doc){
-    const bytes=await idbGet(key);if(!current())return;
-    if(!bytes)return choose('REC-score.pdf を読み込む');
-    await verify(bytes);pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';
-    const loaded=await pdfjsLib.getDocument({data:bytes,isEvalSupported:false}).promise;
-    if(!current()){loaded.destroy();return;}doc=loaded;
-   }
-   const lo=candidate?13:1,hi=candidate?32:12;
-   const n=selected[so.id]||lo;
-   const bar=document.createElement('div');bar.style.cssText='display:flex;gap:6px;align-items:center;position:sticky;top:0;background:var(--panel2)';
-   function control(label,fn,off=false){const b=document.createElement('button');b.className='chip';b.textContent=label;b.disabled=off;b.onclick=()=>{if(current()){fn();mount(run,so,candidate)}};bar.append(b)}
-   control('‹',()=>selected[so.id]=n-1,n===lo);
-   bar.append(document.createTextNode((n-lo+1)+' / '+(hi-lo+1)));
-   control('›',()=>selected[so.id]=n+1,n===hi);
-   if(!candidate){control('コーラス',()=>selected[so.id]=1);control('ハモ',()=>selected[so.id]=2)}
-   control(zoom[so.id]?'縮小':'拡大',()=>zoom[so.id]=!zoom[so.id]);
-   box.replaceChildren(bar);
-   const page=await doc.getPage(n);if(!current()||!bar.isConnected)return;
-   const viewport=page.getViewport({scale:2.5}),canvas=document.createElement('canvas');
-   canvas.width=viewport.width;canvas.height=viewport.height;canvas.style.cssText='display:block;width:'+(zoom[so.id]?200:100)+'%;background:white';
-   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
-   if(current()&&bar.isConnected){box.append(canvas);box.parentElement.scrollTo(0,0)}
-  }catch{if(current())choose('譜面を再読込 · REC-score.pdf');}
  }
- const pin='b0b84758c42117a1221eba34aedee3ea15dbe4127e7983dad5bbc61aab4a83eb';
- const cueKey=()=> 'local-rec-cue:'+S.deviceId+':'+pin;
- let memory;
- async function checked(c){
-  if(!c||typeof c.png!=='string'||c.png.length>12000)return false;
-  const data=new TextEncoder().encode(JSON.stringify(c));
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('')===pin;
+ function format(row,line,show){
+  if(!row||row[0]!==signature(line.t))return '';
+  const bar=show&&line.at==null&&row[1]?'PT '+row[1]+(row[3]?' 区間':''):'';
+  if(!bar&&!row[2])return '';
+  return '<span data-rec-mark style="display:block;font-size:13px;line-height:1.45;color:var(--dim)">'+h(bar)+(row[2]?' <b style="color:var(--good)">'+h(row[2])+'</b>':'')+'</span>';
  }
- async function accept(c,m){
-  try{
-   const key=cueKey();
-   if(!await checked(c)||!m.operations.some(o=>o.packet?.songs?.some(s=>s.id===c.songId))||!recordingInboxCanWrite()||key!==cueKey())return;
-   memory={key,c};void showCue();await idbPut(key,c);
-  }catch{}
+ function html(s,i){
+  const r=rows(s);
+  if(!r||r.length!==s.lines.length)return '';
+  return format(r[i],s.lines[i],S.recBars);
  }
- async function showCue(){
-  try{
-   const box=document.querySelector('[data-score-cue]');
-   if(!box||!valid())return;
-   const key=cueKey(),c=memory?.key===key?memory.c:await idbGet(key);
-   if(!await checked(c)||!box.isConnected||!valid()||cueKey()!==key||recSong()?.id!==c.songId)return;
-   const label=document.createElement('div'),pic=document.createElement('img');
-   label.textContent=c.caption+' · '+c.parts;
-   pic.alt=c.caption;pic.src='data:image/png;base64,'+c.png;
-   pic.style.cssText='display:block;width:100%;max-width:none;background:white';
-   pic.onclick=()=>pic.style.width=pic.style.width==='100%'?'240%':'100%';
-   box.replaceChildren(label,pic);
-  }catch{}
+ function summary(s){
+  if(!scoped(s))return '';
+  const r=rows(s);
+  return '<div data-rec-map style="flex:none;font-size:12px;color:var(--dim);padding:3px 10px">'+(r&&r.length===s.lines.length?'PT候補版 · 区間は複数行共通 · 空欄は未照合':'PT位置未照合')+'</div>';
  }
- return {html,accept};
+ return {accept,html,summary,scoped,format};
 })();

@@ -221,6 +221,11 @@ async function readableTitles(page,rec){
    contexts.add(allHeadingContext);await allHeadingContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
    const allHeadingPage=await allHeadingContext.newPage();allHeadingPage.on('pageerror',e=>errors.push(e.stack||e.message));await allHeadingPage.goto(origin);await allHeadingPage.waitForFunction(()=>normalStartupInitialized);
    const allHeadingResult=await checkAbsenceAllHeadings(allHeadingPage,width,{screenshot});const largePickerResult=await checkMemberLargePicker(allHeadingPage,width,{screenshot});const publicationStatusResult=await checkPublicationStatus(allHeadingPage,width,{screenshot});const freeRecordingResult=await checkUnscheduledRecording(allHeadingPage);
+   assert.equal(await allHeadingPage.evaluate(()=>{
+    const line={t:''},row=[2166136261,'12–14','ハモ',true];
+    const mark=lyricCues.format(row,line,true);
+    return mark.includes('PT 12–14')&&mark.includes('ハモ')&&!lyricCues.format(row,{t:'編集'},true)&&!lyricCues.format(row,{...line,at:4},true).includes('PT ')&&!document.querySelector('[data-score-desk]');
+   }),true);
    const songDeliveryResult=await checkSongDeliveryChoice(allHeadingPage,width,{browser,screenshot});
    const blockedMemberDelivery=await checkBlockedMemberDelivery(allHeadingPage,width,{browser});await allHeadingContext.close();contexts.delete(allHeadingContext);
    const audioContext=engine==='webkit'
