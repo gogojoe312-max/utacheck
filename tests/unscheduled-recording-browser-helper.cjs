@@ -40,7 +40,11 @@ async function checkUnscheduledRecording(page) {
       S.plan.slots.push({id:'other',kind:'member',name:'別曲の人',songId:'manual',a0:720,min:45,secCur:'1A'});
       S.planFocus='other'; render();
     });
+    const whole = page.locator('[data-act="jumpsec"][data-id="曲全体"]');
+    await whole.click();
+    assert.equal(await page.locator('.txt[data-l="0"]').innerText(),'全体の歌詞');
     await start.click();
+    assert.equal(await page.locator('.txt[data-l="0"]').innerText(),'全体の歌詞');
     await ok.click();
     assert.equal(await page.locator('[data-act="jumpsec"][data-id="曲全体"]').getAttribute('aria-label'),'曲全体：録り終わり');
     const actual = await page.evaluate(() => ({plan:S.plan.slots,focus:S.planFocus,first:recSong().id,manual:S.rsongs[0].freeRecSlots[0].secCur}));

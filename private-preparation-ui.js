@@ -209,7 +209,7 @@
    if(!target||target.closest('[inert]'))throw failure('REC_ROWS_MISSING');
    target.click();
   }catch(_){if(valid())root.alert('REC一覧への保存を確認できませんでした。既存の記録は保持しています。');}
-  finally{openingSong='';button.disabled=false;button.textContent='RECで開く ›';}
+  finally{openingSong='';button.disabled=false;button.textContent=op.packet.songs.find(x=>x.id===id)?.title||'登録';}
  }
  function showHeld(){
   const bar=document.querySelector?.('[data-rec-toolbar]');
@@ -231,9 +231,9 @@
   for(const song of op.packet.songs){
    const title=document.createElement('strong');title.textContent=song.title;
    const edit=document.createElement('button');edit.type='button';edit.className='primary';
-   edit.style.cssText='width:100%;min-height:46px;margin:6px 0';edit.textContent='RECで開く ›';
+   edit.style.cssText='width:100%;min-height:46px;margin:6px 0';edit.textContent='登録';
    edit.dataset.recRegister=song.id;edit.onclick=()=>void openForRecording(op,song.id,edit);
-   card.append(title,edit);
+   edit.textContent=song.title;card.append(edit);
    const d=readerButton(song,names,'閲覧のみ');
    d.textContent='閲覧のみ · '+song.lines.length+'行';d.style.cssText='margin:0 0 16px;font-size:13px;min-height:40px';
    d.dataset.recReferenceSong=song.id;
@@ -329,8 +329,6 @@
     const edit=row.querySelector('[data-act="ruse"]');
     if(!edit||edit.dataset.id!==song.id)continue;
     edit.dataset.recOpenLyrics=song.id;
-    const hint=document.createElement('span');hint.textContent='RECで開く ›';hint.style.cssText='display:block;color:var(--accent);font-weight:bold;font-size:14px;margin-top:4px';
-    edit.append(hint);
    }
   });
   return (S.recMode&&recordingInboxCanWrite()?'<button class="ghost" data-rec-local-add>REC日・歌割をまとめて追加（JSON）</button>':'')+'<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';

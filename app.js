@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.106";
+const APP_VER = "16.41.58.107";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2390,7 +2390,8 @@ function labelOf(so, i) {
   if (S.recMode) {
     const b = barsOf(so)[i];
     const position = (l.sec ? l.sec + " " : "") + (S.recBars && b != null ? b : "");
-    const assignment = l.labelRaw || l.label || "";
+    const assignment = l.labelRaw || l.label || (so.recSession?.id && Array.isArray(l.parts) && typeof partsOf === "function"
+      ? partsOf(so,i).map(id=>String(member(id)?.name||"").split("（")[0]).filter(Boolean).join("・") : "");
     const extra = l.extraRaw && !assignment.includes(l.extraRaw) ? " " + l.extraRaw : "";
     const predicted = typeof recordingAssignmentHintText === "function" ? recordingAssignmentHintText(l.recAssignmentHint) : "";
     return position + (predicted ? "　" + predicted : (assignment ? " " + assignment : "") + extra);
@@ -7011,7 +7012,8 @@ function viewLive() {
   if (U.overview && s) return viewOverview(s);
 
   let body = "";
-  const fsec = s ? focusSec() : "";
+  const selectedSection = s ? focusSec() : "";
+  const fsec = selectedSection === "曲全体" && !sectionOrder().length ? "" : selectedSection;
   const fset = fsec ? new Set(linesInSec(s, fsec)) : null;
   const singerFilter = S.recMode ? recordingSingerFilter(s) : "";
   if (!s) {
@@ -7171,6 +7173,8 @@ function viewLive() {
   </div>
   ${memberReviewNav()}
   ${s ? blockBar(s) : ""}
+  ${S.recMode && s?.recSession?.id && !VIEW() && /コーラス・原盤歌割参照/.test(s.title)
+    ? '<div style="padding:6px 12px;font-size:13px;background:var(--panel2);line-height:1.4">原盤の担当を表示中 · コーラスの歌割は未登録<br>'+h(String(s.credit||"").split("｜").slice(1).join("｜"))+'</div>' : ""}
   <div class="scroll" style="position:relative">
     ${S.recMode ? '<div class="rec-current-cue"><span data-recording-current hidden></span></div>' : ""}
     <canvas id="ink" class="ink" style="pointer-events:${U.draw && !VIEW() ? "auto" : "none"};touch-action:${U.draw ? "none" : "auto"}"></canvas>
@@ -10308,7 +10312,7 @@ function recBar() {
   <div class="aubar rec-tools">
     <div class="rec-tools-meta">
       ${recordingPlanExpired() ? '' : '<button class="chip sm" data-act="goplan">進行表</button>'+(live?.s.kind === 'unscheduled' ? '' : '<button class="chip sm" data-act="recschedule" aria-pressed="'+!U.recSchedulePaused+'">'+(U.recSchedulePaused ? '予定に合わせる' : '自動開始中')+'</button>')}
-      ${live ? `<span class="rec-person">${h(live.s.name)}${live.done ? " · 終了" : ""}</span>` : '<span class="grow"></span>'}
+      ${live ? `<span class="rec-person">${h(live.s.kind === "unscheduled" && !live.s.memberId ? "自由録音" : live.s.name)}${live.done ? (live.s.kind === "unscheduled" ? " · 前回完了" : " · 終了") : ""}</span>` : '<span class="grow"></span>'}
       ${live && live.s.kind !== "unscheduled" && (live.live || live.scheduled) ? '<span id="pcd">—</span>' : ""}
       <button class="chip sm" data-act="draw" aria-label="手書き" aria-pressed="${!!U.draw}">✎</button>
       ${U.draw ? `<button class="chip sm" data-act="eraser" aria-label="消しゴム" aria-pressed="${!!U.erase}">消</button>` : ""}
