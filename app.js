@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.105";
+const APP_VER = "16.41.58.106";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -10417,6 +10417,17 @@ function chooseRecordingSongPlanDay(id, at = Date.now(), scoped = false) {
     return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === slot.date;
   });
   const currentDay = scoped ? U.planSongDay : U.planDay;
+  // A dated private session can share a member slot across multiple songs.
+  // Choose only the day, without binding that slot to an individual song.
+  if (!linked.length && !scoped) {
+    const item = S.rsongs?.find(x => x.id === id);
+    const label = item?.recSession?.label;
+    const date = typeof label === 'string' && /^20[0-9]{2}\/[0-9]{2}\/[0-9]{2}$/.test(label) ? label.replaceAll('/', '-') : '';
+    if (date && item.recSession.id && S.groups?.some(g=>g.id===item.groupId && g.nopub)) {
+      const days = new Set(slots.filter(x => !x.songId && x.kind === 'member' && x.date === date && x.day && item.roster?.includes(x.memberId)).map(x => x.day));
+      if (days.size === 1 && !days.has(currentDay)) { U.planDay = [...days][0]; return true; }
+    }
+  }
   if (!linked.length || linked.some(slot => slot.day === currentDay)) return false;
   const today = recScheduleClock(at).day;
   const ordered = linked.slice().sort((a, b) => a.date.localeCompare(b.date) || Number(a.at || 0) - Number(b.at || 0));

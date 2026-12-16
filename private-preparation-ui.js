@@ -183,6 +183,34 @@
   return button;
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden&&reader){reader.remove();reader=null;}});
+ let openingSong='';
+ async function openForRecording(op,id,button){
+  if(openingSong||!ownerREC()||!held||held.token!==sourceToken())return;
+  const token=held.token,valid=()=>ownerREC()&&sourceToken()===token&&U.view==='setup'&&!document.hidden;
+  openingSong=id;button.textContent='録音用の保存を確認中…';button.disabled=true;
+  const registered=()=>S.privatePreparations?.[op.id]?.sha256===op.sha256&&S.rsongs.filter(x=>x.id===id&&x.groupId===op.packet.group.id&&x.lines?.length).length===1;
+  try{
+   // Hand off only a persisted song. Never use the cached reference as editable state.
+   for(let attempt=0;attempt<160&&valid()&&(running||!ready());attempt++){
+    if(registered()&&ready()&&!applying)break;
+    await new Promise(resolve=>setTimeout(resolve,125));
+   }
+   if(!valid())return;
+   if(!registered()&&!running&&ready())await receive(true);
+   if(!valid())return;
+   if(!registered()||applying||U.menu||U.sheet||REC||recordingStartPending||recordingFinalizePending){
+    root.alert('録音用の保存を確認できません。'+(waitingReason()?waitingText(waitingReason()):statusText()));return;
+   }
+   const saved=JSON.parse(await loadRaw());
+   if(!valid()||!registered()||saved.privatePreparations?.[op.id]?.sha256!==op.sha256||
+    !saved.rsongs?.some(s=>s.id===id&&s.groupId===op.packet.group.id&&s.lines?.length))throw failure('SAVE_UNVERIFIED');
+   U.recArtistFilter='';render(true);
+   const target=Array.from(document.querySelectorAll('[data-settings-panel="rec-materials"] [data-act="ruse"]')).find(el=>el.dataset.id===id);
+   if(!target||target.closest('[inert]'))throw failure('REC_ROWS_MISSING');
+   target.click();
+  }catch(_){if(valid())root.alert('REC一覧への保存を確認できませんでした。既存の記録は保持しています。');}
+  finally{openingSong='';button.disabled=false;button.textContent='RECで開く ›';}
+ }
  function showHeld(){
   const bar=document.querySelector?.('[data-rec-toolbar]');
   if(!bar||!ownerREC())return;
@@ -196,12 +224,18 @@
   old?.remove();
   const card=document.createElement('section');card.className='card';card.dataset.recReference=signature;
   const heading=document.createElement('h4');
-  heading.textContent=pending[0].packet.plan.slots[0].date+' ｜ REC資料 '+pending.reduce((n,o)=>n+o.packet.songs.length,0)+'件（参照用）';
+  heading.textContent=pending[0].packet.plan.slots[0].date+' ｜ REC資料 '+pending.reduce((n,o)=>n+o.packet.songs.length,0)+'件（登録待ち）';
   card.append(heading);
   for(const op of pending){
   const names=new Map(op.packet.members.map(m=>[m.id,String(m.name).split('（')[0]]));
   for(const song of op.packet.songs){
-   const d=readerButton(song,names,song.recSession.label+'　'+song.title+'　'+song.lines.length+'行');
+   const title=document.createElement('strong');title.textContent=song.title;
+   const edit=document.createElement('button');edit.type='button';edit.className='primary';
+   edit.style.cssText='width:100%;min-height:46px;margin:6px 0';edit.textContent='RECで開く ›';
+   edit.dataset.recRegister=song.id;edit.onclick=()=>void openForRecording(op,song.id,edit);
+   card.append(title,edit);
+   const d=readerButton(song,names,'閲覧のみ');
+   d.textContent='閲覧のみ · '+song.lines.length+'行';d.style.cssText='margin:0 0 16px;font-size:13px;min-height:40px';
    d.dataset.recReferenceSong=song.id;
    card.append(d);
   }}
@@ -292,8 +326,11 @@
    for(const row of panel.querySelectorAll('[data-rec-song]')){
     const song=S.rsongs.find(x=>x.id===row.dataset.recSong);
     if(!song?.lines?.some(l=>l.parts?.length)||!S.groups.some(g=>g.id===song.groupId&&g.nopub))continue;
-    const names=new Map(S.members.map(m=>[m.id,String(m.name).split('（')[0]]));
-    row.after(readerButton(song,names,song.title));
+    const edit=row.querySelector('[data-act="ruse"]');
+    if(!edit||edit.dataset.id!==song.id)continue;
+    edit.dataset.recOpenLyrics=song.id;
+    const hint=document.createElement('span');hint.textContent='RECで開く ›';hint.style.cssText='display:block;color:var(--accent);font-weight:bold;font-size:14px;margin-top:4px';
+    edit.append(hint);
    }
   });
   return (S.recMode&&recordingInboxCanWrite()?'<button class="ghost" data-rec-local-add>REC日・歌割をまとめて追加（JSON）</button>':'')+'<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';

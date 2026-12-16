@@ -172,3 +172,19 @@ test('recording conflicts and preview entry block both hidden allocation control
   assert.equal(JSON.stringify(S),before,conflict);
  }
 });
+
+test('private REC selections open the native editor on a shared session date without altering takes or binding the member slot',()=>{
+ const {c,S}=fixture();
+ S.groups.push({id:'local',nopub:true});
+ S.plan.slots.push({id:'shared',date:'2026-11-04',day:'11/4',memberId:'singer',kind:'member',at:615,min:70});
+ const before=JSON.stringify([S.plan,S.notes,S.recs]);
+ for(let i=0;i<6;i++){
+  const id='personal-'+i;
+  S.rsongs.push({id,groupId:'local',roster:['singer'],recSession:{id:'session',label:'2026/11/04'},lines:[{t:'test',parts:['singer']}]});
+  c.U.view='setup';c.U.planDay='10/1';c.action('ruse',id);
+  assert.equal(c.U.view,'live');assert.equal(S.rsongId,id);assert.equal(c.U.planDay,'11/4');
+  assert.equal(JSON.stringify([S.plan,S.notes,S.recs]),before);
+ }
+ S.plan.slots[0].a1=null;c.U.planDay='10/1';
+ assert.equal(c.chooseRecordingSongPlanDay('personal-1'),false);assert.equal(c.U.planDay,'10/1');
+});
