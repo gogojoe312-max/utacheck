@@ -540,3 +540,19 @@ test('conflicting owner REC keeps dated lyrics separate',async()=>{
  assert.deepEqual(clone(f.run('S')),before);
  for(const id of ['future-op','second-op','another-song4'])assert.ok(JSON.stringify(f.idb.snapshot()).includes(id),JSON.stringify(result));
 });
+
+test('a scroll during REC fetch stages all six references before write admission',async()=>{
+ const f=await setup({source:({f,manifest})=>{f.run('scrollingUntil=Date.now()+5000');return {status:'ready',manifest,sourceSha:'a'.repeat(40)};}});f.run("S.recMode=true");
+ const before=clone(f.run('S'));
+ const packet={app:'utacheck-recording-addition',version:1,group:{id:'future-private',name:'Synthetic future REC',nopub:true},members:[],roster:[],
+ songs:[{id:'future-song',recSession:{label:'2031/2/3'},groupId:'future-private',title:'Synthetic future song',roster:[],blocks:{},lines:[{t:'Future lyric',parts:[],main:[],extra:[]}]}],
+ plan:{year:2031,timezone:'Asia/Tokyo',start:'11:00',slots:[{id:'future-slot',songId:'future-song',date:'2031-02-03',day:'2/3',at:660,min:75,kind:'member',name:'Synthetic upcoming singer',place:'Synthetic studio'}]}};
+ f.manifest.operations=[{id:'future-op',type:'recording-addition',packet,sha256:await Preparation.digest(packet,webcrypto)}];
+ const second=JSON.parse(JSON.stringify(packet).replaceAll("future-","another-"));
+ second.songs=Array.from({length:5},(_,i)=>({...second.songs[0],id:'another-song'+i,title:'other '+i}));
+ second.plan.slots[0].songId='another-song0';
+ f.manifest.operations.push({id:'second-op',type:'recording-addition',packet:second,sha256:await Preparation.digest(second,webcrypto)});
+ const result=await f.c.PrivatePreparationUI.receive(true);
+ assert.equal(result.status,'deferred');assert.deepEqual(clone(f.run('S')),before);
+ for(const id of ['future-op','second-op','another-song4'])assert.ok(JSON.stringify(f.idb.snapshot()).includes(id),JSON.stringify(result));
+});

@@ -216,7 +216,7 @@
     validateReference(op);
    }
    if(held||!ownerREC()||sourceToken()!==token)return;
-   held={ops,token,reason:box.reason,persisted:true};showHeld();
+   held={ops,token,reason:'前回の参照用コピーです。最新の登録状況は受信欄で確認できます。',persisted:true};showHeld();
   }catch(_){}
  }
  function setStatus(value){
@@ -240,7 +240,7 @@
    const bar=document.createElement('div');bar.dataset.recToolbar='1';
    bar.style.cssText='display:flex;gap:8px;margin:0 0 12px';
    btn.textContent='＋ REC資料を追加';btn.className='chip';
-   bar.append(btn);panel.prepend(bar);void restoreHeld();
+   const build=document.createElement('small');build.textContent='REC '+(typeof APP_VER==='string'?APP_VER:'');bar.append(btn,build);panel.prepend(bar);void restoreHeld();
    const status=panel.querySelector('[data-private-preparation-status]');
    if(status)bar.after(status);
    for(const row of panel.querySelectorAll('[data-rec-song]')){
@@ -647,7 +647,7 @@
   }
   if(!manualPending&&!resumePending&&Date.now()-lastAttempt<60000)return {status:'throttled'};
   clearTimeout(interactionRetry);interactionRetry=null;
-  manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null;
+  manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null,reportSource=null;
   const addedLiveShows=[];
   let changedLiveDelivery=false;
   const openAddedShow=()=>{
@@ -669,6 +669,24 @@
     return {status:status.kind,code};
    }
    const manifest=await PrivatePreparation.validate(source.manifest,config.owner);
+   // Owner-only reference material is independent of the write gate. A scroll
+   // during a long read must not discard the verified same-day bundle.
+   reportSource={manifest,sha:source.sourceSha};
+   if(startupPhase==='ready'&&!document.hidden&&ownerREC()&&sourceToken()===token&&!REC&&!recordingStartPending&&!recordingFinalizePending){
+    const today=new Date(Date.now()+32400000).toISOString().slice(0,10);
+    const upcoming=manifest.operations.filter(op=>op.type==='recording-addition'&&op.packet.group?.nopub&&
+     op.packet.songs?.every(s=>s.recSession?.label)&&op.packet.plan?.slots?.[0]?.date>=today&&
+     !S.privatePreparations?.[op.id]&&!PrivatePreparation.superseded(S,op,manifest.operations))
+     .sort((a,b)=>a.packet.plan.slots[0].date.localeCompare(b.packet.plan.slots[0].date));
+    const first=upcoming[0];
+    if(first){
+     referenceBatch=upcoming;
+     const same=upcoming.filter(op=>sameSession(first,op));
+     if(!held?.persisted||held.token!==token||same.some(op=>!held.ops.some(old=>old.sha256===op.sha256))){
+      try{validateReference(first);await keepHeld(first,token,'受信済み。録音への登録は端末の保存確認後に完了します。');}catch(_){}
+     }else showHeld();
+    }
+   }
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    const activeSlots=(S.plan?.slots||[]).filter(x=>x.a0!=null&&x.a1==null),activePlan=activeSlots.length>0;
    const unapplied=[];
@@ -756,9 +774,13 @@
    if(['HTTP_429','RATE_LIMITED'].includes(error.sourceCode)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
    setStatus({kind:code==='PREPARATION_SOURCE_RECHECK_FAILED'?'offline':code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code:error.sourceCode||code,stage:error.sourceStage,reason,operationTitle:currentOperation?.packet?.songs?.[0]?.title||currentOperation?.packet?.song?.title||currentOperation?.id});
    if(code==='DEFERRED')queueResume(reason);
+   if(reportSource&&currentOperation&&code==='LOCAL_SAVE_UNCONFIRMED'&&sourceToken()===token&&ready()){
+    await reportResults(reportSource.manifest,reportSource.sha,{[currentOperation.id]:{status:'held',code}});
+   }
    return {status:status.kind,code};
   }finally{
    referenceBatch=[];running=false;
+   if(ownerREC())showHeld();
    if(changedLiveDelivery && typeof schedulePush==='function')schedulePush();
    openAddedShow();
    if(['current','applied','conflict'].includes(status.kind))keepCurrentShow();
