@@ -54,6 +54,7 @@
   if(saving||syncing||manualSync||backupInFlight||publishInFlight||recordingInboxWriters)return 'saving';
   if(U.importing||U.busy)return 'importing';
   if(U.sheet||typingNow())return 'editing';
+  if(reader)return 'reading';
   if(U.menu)return 'menu';
   if(U.showRecovery)return 'recovery';
   if(renderPointers.size||Date.now()<scrollingUntil)return 'interaction';
@@ -62,10 +63,12 @@
   return '';
  }
  function ready(){return !waitingReason();}
+ let lastPreviewRead=0;
  function queueResume(reason){
   // A local interruption has not finished this check. Resume it after the
   // interaction settles instead of applying the network polling cooldown.
   resumePending=true;
+  if(!reason){if(interactionRetry===null)interactionRetry=setTimeout(()=>{interactionRetry=null;void receive();},15000);return;}
   if(!['interaction','saving','editor','schedule',''].includes(reason)||interactionRetry!==null)return;
   interactionRetry=setTimeout(()=>{interactionRetry=null;void receive();},250);
  }
@@ -76,6 +79,7 @@
    hidden:'アプリを開いているときに更新を確認します。',preview:'本人用の編集画面に戻ると更新を確認します。',
    recording:'録音が終わると更新を確認します。',microphone:'マイクを使用する機能が終わると更新を確認します。',
    saving:'保存・配信処理が終わると更新を確認します。',importing:'ファイルの取り込み・処理が終わると更新を確認します。',
+   reading:'資料を閉じた後に録音一覧を更新します。',
    editing:'入力中の画面を保存して閉じると更新を確認します。',menu:'開いているメニューを閉じると更新を確認します。',
    recovery:'復旧画面を閉じると更新を確認します。',interaction:'画面の操作が落ち着くと更新を確認します。',
    editor:'編集中の処理が終わると更新を確認します。',schedule:'進行表の保存が終わると更新を確認します。'
@@ -107,10 +111,11 @@
   const reason=Object.prototype.hasOwnProperty.call(reasons,status.code)?reasons[status.code]:(/^HTTP_5[0-9]{2}$/.test(status.code||'')?'GitHub側でエラーが発生しました。時間をおいて再確認してください。':'受信内容を安全に確認できなかったため停止しました。');
   return '進行アプリの資料をまだ受信できません。'+(stage?stage+'：':'')+reason+' 現在の記録と接続情報は保持しています。';
  }
+ let sourceStamp="";
  function statusText(){
   const label=preparationText();
   if(typeof S==='undefined'||!S.recMode)return label;
-  return label.replaceAll('進行アプリの資料','本人用の資料').replaceAll('進行アプリから資料','本人用の資料').replaceAll('進行アプリからの受信','本人用の受信');
+  return (sourceStamp?"配信資料の作成日時 "+sourceStamp+" ｜ ":"")+label.replaceAll('進行アプリの資料','本人用の資料').replaceAll('進行アプリから資料','本人用の資料').replaceAll('進行アプリからの受信','本人用の受信');
  }
  function preparationText(){
   if(typeof S!=='undefined'&&S.recMode){
@@ -147,6 +152,37 @@
  let held=null,referenceBatch=[];
  function sameSession(a,b){return a.packet.plan.slots[0]?.date===b.packet.plan.slots[0]?.date&&a.packet.songs[0]?.recArtist===b.packet.songs[0]?.recArtist;}
  function ownerREC(){return typeof S!=='undefined'&&S.recMode&&recordingInboxCanWrite()&&!VIEW()&&!preview&&recordingInboxOwner?.canWrite;}
+ let reader=null;
+ function readerButton(song,names,title){
+  const button=document.createElement('button');
+  button.type='button';button.className='ghost';button.dataset.recOpenLyrics=song.id;
+  button.style.cssText='display:block;width:100%;min-height:48px;text-align:left;white-space:normal;touch-action:manipulation;margin:6px 0';
+  button.textContent=title+'　歌詞・歌割を開く ›';
+  button.onclick=event=>{
+   event.preventDefault();event.stopPropagation();
+   if(!ownerREC()||reader||!button.isConnected)return;
+   const dialog=document.createElement('dialog'),close=document.createElement('button'),head=document.createElement('h3');
+   reader=dialog;dialog.dataset.recReader=song.id;dialog.setAttribute('aria-label','歌詞・歌割');
+   dialog.style.cssText='width:94vw;max-width:640px;max-height:85dvh;overflow:auto;overscroll-behavior:contain;box-sizing:border-box;background:#171923;color:#fff;border:1px solid #777;border-radius:14px;padding:12px';
+   close.type='button';close.textContent='閉じる';close.style.cssText='position:sticky;top:0;background:#334155;color:white;min-height:44px;width:100%';
+   head.textContent=song.title;dialog.append(close,head);
+   for(const line of song.lines){
+    if(!line.t)continue;
+    const row=document.createElement('div'),who=document.createElement('b');
+    who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||line.label||'未登録';
+    who.style.cssText='display:block;color:#84d7ff;font-size:13px';
+    row.style.cssText='padding:10px 0;border-top:1px solid #8884;overflow-wrap:anywhere';
+    row.append(who,document.createTextNode(line.t));dialog.append(row);
+   }
+   const end=()=>{if(reader===dialog)reader=null;dialog.remove();};
+   close.onclick=end;dialog.onclose=end;
+   document.body.append(dialog);
+   if(dialog.showModal)dialog.showModal();else{dialog.open=true;dialog.style.position='fixed';dialog.style.zIndex='2147483647';}
+   dialog.scrollTop=0;
+  };
+  return button;
+ }
+ document.addEventListener('visibilitychange',()=>{if(document.hidden&&reader){reader.remove();reader=null;}});
  function showHeld(){
   const bar=document.querySelector?.('[data-rec-toolbar]');
   if(!bar||!ownerREC())return;
@@ -165,18 +201,8 @@
   for(const op of pending){
   const names=new Map(op.packet.members.map(m=>[m.id,String(m.name).split('（')[0]]));
   for(const song of op.packet.songs){
-   const d=document.createElement('details'),h=document.createElement('summary');
-   h.textContent=song.recSession.label+'　'+song.title+'　'+song.lines.length+'行 ｜ 歌詞・歌割';
-   h.style.cssText='color:var(--accent);font-weight:bold;padding:10px 0';
-   d.dataset.recReferenceSong=song.id;d.append(h);
-   for(const line of song.lines){
-    if(!line.t)continue;
-    const row=document.createElement('div'),who=document.createElement('b');
-    who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||line.label||'未登録';
-    who.style.cssText='display:block;color:var(--accent);font-size:13px';
-    row.style.cssText='padding:8px 0;border-top:1px solid #8884;overflow-wrap:anywhere';
-    row.append(who,document.createTextNode(line.t));d.append(row);
-   }
+   const d=readerButton(song,names,song.recSession.label+'　'+song.title+'　'+song.lines.length+'行');
+   d.dataset.recReferenceSong=song.id;
    card.append(d);
   }}
   const note=document.createElement('p');note.className='note';
@@ -199,6 +225,9 @@
   for(const other of referenceBatch){
    if(other.id===op.id||S.privatePreparations?.[other.id])continue;
    try{validateReference(other);if(sameSession(op,other))ops.push(other);}catch(_){}
+  }
+  if(held?.token===token&&held.persisted&&held.ops.length===ops.length&&ops.every(x=>held.ops.some(y=>y.sha256===x.sha256))){
+   held.reason=reason;showHeld();return;
   }
   held={ops,token,reason,persisted:false};showHeld();
   try{
@@ -263,21 +292,8 @@
    for(const row of panel.querySelectorAll('[data-rec-song]')){
     const song=S.rsongs.find(x=>x.id===row.dataset.recSong);
     if(!song?.lines?.some(l=>l.parts?.length)||!S.groups.some(g=>g.id===song.groupId&&g.nopub))continue;
-    const details=document.createElement('details'),label=document.createElement('summary');
-    details.style.cssText='margin:0 0 14px;color:var(--accent);font-size:14px';
-    label.textContent='歌詞・歌割を見る';details.append(label);row.after(details);
-    details.ontoggle=()=>{
-     if(!details.open||details.childElementCount>1)return;
-     const names=new Map(S.members.map(m=>[m.id,String(m.name).replace(/（[^）]+）$/,'')]));
-     for(const line of song.lines){
-      if(!line.t)continue;
-      const d=document.createElement('div'),who=document.createElement('b');
-      d.style.cssText='padding:8px 0;border-bottom:1px solid #8884;color:var(--text,#eee);overflow-wrap:anywhere';
-      who.style.cssText='display:block;color:var(--accent);font-size:12px';
-      who.textContent=(line.parts||[]).map(id=>names.get(id)||'未確認').join('・')||'未登録';
-      d.append(who,document.createTextNode(line.t));details.append(d);
-     }
-    };
+    const names=new Map(S.members.map(m=>[m.id,String(m.name).split('（')[0]]));
+    row.after(readerButton(song,names,song.title));
    }
   });
   return (S.recMode&&recordingInboxCanWrite()?'<button class="ghost" data-rec-local-add>REC日・歌割をまとめて追加（JSON）</button>':'')+'<p class="note" data-private-preparation-status role="status">'+h(statusText())+'</p><p class="note" data-preparation-result-status role="status">'+h(resultText())+'</p>';
@@ -637,10 +653,11 @@
      const op=byId.get(result.id);
      if(op?.type!=='recording-addition'||!op.packet.group?.nopub||!op.packet.songs.every(x=>x.recSession?.label))continue;
      const songs=op.packet.songs,stored=songs.every(x=>state.rsongs?.some(y=>y.id===x.id&&y.lines?.length));
+     const readable=songs.every(x=>Array.from(document.querySelectorAll('[data-rec-open-lyrics]')).some(el=>el.dataset.recOpenLyrics===x.id&&el.isConnected&&!el.disabled));
      if(result.status==='applied'){
       if(!stored){result.status='held';delete result.appliedAt;result.code='REC_ROWS_MISSING';}
-      else result.code=songs.every(x=>visible.has(x.id))?'REC_LIST_PRESENT':'REC_LIST_NOT_SHOWN';
-     }else if(songs.every(x=>refs.has(x.id))&&!outcomes[op.id])result.code='REC_REFERENCE_ONLY';
+      else result.code=songs.every(x=>visible.has(x.id))?(readable?'REC_LIST_PRESENT':'REC_READER_MISSING'):'REC_LIST_NOT_SHOWN';
+     }else if(readable&&songs.every(x=>refs.has(x.id))&&!outcomes[op.id])result.code='REC_REFERENCE_ONLY';
     }
    }
    const identity={...report};delete identity.sequence;delete identity.observedAt;
@@ -657,7 +674,7 @@
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
   document.querySelectorAll?.('[data-preparation-result-status]').forEach(el=>el.textContent=resultText());
  }
- function resultText(){return resultDelivery.status==='confirmed'?'dotへの適用結果を保存・再読取で確認しました。':resultDelivery.status==='pending'?'dotへの結果送信は未確認です。次の受信確認時に再試行します（'+resultDelivery.code+'）。':'適用結果は受信後に非公開の保存先で確認します。';}
+ function resultText(){if(resultDelivery.code==='RESULT_WRITER_UNAVAILABLE')return '本人用の受領報告先が書き込み未設定です。端末の反映は外部から確認できません。';return resultDelivery.status==='confirmed'?'dotへの適用結果を保存・再読取で確認しました。':resultDelivery.status==='pending'?'dotへの結果送信は未確認です。次の受信確認時に再試行します（'+resultDelivery.code+'）。':'適用結果は受信後に非公開の保存先で確認します。';}
  // A newly arrived show can finish normal LIVE startup until the owner starts working.
  let selectingAtLaunch = true;
  const keepCurrentShow = () => { selectingAtLaunch = false; };
@@ -672,14 +689,18 @@
   if(force){manualPending=true;keepCurrentShow();}
   if(running)return {status:'busy'};
   const reason=waitingReason();
-  if(reason){
+  // A blocked editor must never suppress a verified, read-only refresh.
+  const referenceOnly=!!reason&&['saving','editor','menu','editing','interaction','schedule','reading'].includes(reason)
+   &&ownerREC()&&document.querySelector?.('[data-rec-toolbar]')&&Date.now()-lastPreviewRead>=60000;
+  if(referenceOnly)lastPreviewRead=Date.now();
+  if(reason&&!referenceOnly){
    if(manualPending||resumePending||Date.now()-lastAttempt>=60000){
     setStatus({kind:'deferred',reason});
     queueResume(reason);
    }
    return {status:'deferred',reason};
   }
-  if(!manualPending&&!resumePending&&Date.now()-lastAttempt<60000)return {status:'throttled'};
+  if(!referenceOnly&&!manualPending&&!resumePending&&Date.now()-lastAttempt<60000)return {status:'throttled'};
   clearTimeout(interactionRetry);interactionRetry=null;
   manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null,reportSource=null;
   const addedLiveShows=[];
@@ -705,6 +726,7 @@
    const manifest=await PrivatePreparation.validate(source.manifest,config.owner);
    // Owner-only reference material is independent of the write gate. A scroll
    // during a long read must not discard the verified same-day bundle.
+   sourceStamp=manifest.createdAt?new Date(Date.parse(manifest.createdAt)+32400000).toISOString().slice(0,16).replace('T',' ')+' JST':'';
    reportSource={manifest,sha:source.sourceSha};
    if(startupPhase==='ready'&&!document.hidden&&ownerREC()&&sourceToken()===token&&!REC&&!recordingStartPending&&!recordingFinalizePending){
     const today=new Date(Date.now()+32400000).toISOString().slice(0,10);
@@ -716,10 +738,16 @@
     if(first){
      referenceBatch=upcoming;
      const same=upcoming.filter(op=>sameSession(first,op));
-     if(!held?.persisted||held.token!==token||same.some(op=>!held.ops.some(old=>old.sha256===op.sha256))){
+     if(!held?.persisted||held.reason.startsWith("前回")||held.token!==token||same.some(op=>!held.ops.some(old=>old.sha256===op.sha256))){
       try{validateReference(first);await keepHeld(first,token,'受信済み。録音への登録は端末の保存確認後に完了します。');}catch(_){}
      }else showHeld();
     }
+   }
+   if(referenceOnly&&waitingReason()){
+    queueResume(waitingReason());
+    setStatus({kind:'deferred',reason:waitingReason()||reason});
+    await reportResults(manifest,source.sourceSha);
+    return {status:'deferred',reason};
    }
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    const activeSlots=(S.plan?.slots||[]).filter(x=>x.a0!=null&&x.a1==null),activePlan=activeSlots.length>0;
@@ -822,6 +850,7 @@
    return {status:status.kind,code};
   }finally{
    referenceBatch=[];running=false;
+   if(resumePending&&!waitingReason()&&status.reason)queueResume('');
    if(ownerREC())showHeld();
    if(changedLiveDelivery && typeof schedulePush==='function')schedulePush();
    openAddedShow();
