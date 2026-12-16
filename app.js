@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.108";
+const APP_VER = "16.41.58.109";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -17514,11 +17514,12 @@ const scoreDesk = (() => {
   if(!candidate&&!so.credit?.includes('ハモ・コーラスPDF'))return '';
   const run=++generation;
   queueMicrotask(()=>mount(run,so,candidate));
-  return '<section data-score-desk="'+run+'" style="flex:none;max-height:42dvh;overflow:auto;padding:5px 10px;background:var(--panel2);font-size:13px"><strong>'+(candidate?'候補譜 · 送付版未確認':'コーラス／ハモ')+'</strong>　下の担当は原盤用<div data-score-body></div></section>';
+  return '<section data-score-desk="'+run+'" style="flex:none;max-height:42dvh;overflow:auto;padding:5px 10px;background:var(--panel2);font-size:13px"><strong>'+(candidate?'候補譜 · 送付版未確認':'コーラス／ハモ')+'</strong>　下の担当は原盤用<div data-score-cue></div><div data-score-body></div></section>';
  }
  async function mount(run,so,candidate){
   const box=document.querySelector('[data-score-desk="'+run+'"] [data-score-body]');
   if(!box)return;
+  if(!candidate)void showCue();
   const current=()=>box.isConnected&&run===generation&&valid()&&recSong()?.id===so.id;
   const key='local-rec-score:'+S.deviceId+':'+digest;
   function choose(message){
@@ -17556,5 +17557,34 @@ const scoreDesk = (() => {
    if(current()&&bar.isConnected){box.append(canvas);box.parentElement.scrollTo(0,0)}
   }catch{if(current())choose('譜面を再読込 · REC-score.pdf');}
  }
- return {html};
+ const pin='b0b84758c42117a1221eba34aedee3ea15dbe4127e7983dad5bbc61aab4a83eb';
+ const cueKey=()=> 'local-rec-cue:'+S.deviceId+':'+pin;
+ let memory;
+ async function checked(c){
+  if(!c||typeof c.png!=='string'||c.png.length>12000)return false;
+  const data=new TextEncoder().encode(JSON.stringify(c));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join('')===pin;
+ }
+ async function accept(c,m){
+  try{
+   const key=cueKey();
+   if(!await checked(c)||!m.operations.some(o=>o.packet?.songs?.some(s=>s.id===c.songId))||!recordingInboxCanWrite()||key!==cueKey())return;
+   memory={key,c};void showCue();await idbPut(key,c);
+  }catch{}
+ }
+ async function showCue(){
+  try{
+   const box=document.querySelector('[data-score-cue]');
+   if(!box||!valid())return;
+   const key=cueKey(),c=memory?.key===key?memory.c:await idbGet(key);
+   if(!await checked(c)||!box.isConnected||!valid()||cueKey()!==key||recSong()?.id!==c.songId)return;
+   const label=document.createElement('div'),pic=document.createElement('img');
+   label.textContent=c.caption+' · '+c.parts;
+   pic.alt=c.caption;pic.src='data:image/png;base64,'+c.png;
+   pic.style.cssText='display:block;width:100%;max-width:none;background:white';
+   pic.onclick=()=>pic.style.width=pic.style.width==='100%'?'240%':'100%';
+   box.replaceChildren(label,pic);
+  }catch{}
+ }
+ return {html,accept};
 })();

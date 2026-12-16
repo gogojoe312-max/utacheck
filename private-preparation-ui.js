@@ -761,6 +761,7 @@
    const manifest=await PrivatePreparation.validate(source.manifest,config.owner);
    // Owner-only reference material is independent of the write gate. A scroll
    // during a long read must not discard the verified same-day bundle.
+   if(source.scoreCue&&ownerREC()&&sourceToken()===token&&typeof scoreDesk!=='undefined')void scoreDesk.accept(source.scoreCue,manifest);
    sourceStamp=manifest.createdAt?new Date(Date.parse(manifest.createdAt)+32400000).toISOString().slice(0,16).replace('T',' ')+' JST':'';
    reportSource={manifest,sha:source.sourceSha};
    if(startupPhase==='ready'&&!document.hidden&&ownerREC()&&sourceToken()===token&&!REC&&!recordingStartPending&&!recordingFinalizePending){
