@@ -115,7 +115,7 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     const second=viewer.locator('#summary-song option').filter({hasText:'テイク2'});
     await viewer.locator('#summary-song').selectOption(await second.getAttribute('value'));
     await viewer.locator('.song-header .tkmk').filter({hasText:'テイク2'}).waitFor();
-    await viewer.locator('.tagpill').filter({hasText:'二回目の合成指摘'}).waitFor();
+    await viewer.locator('[data-lyric-line="0"] .reading-notes').filter({hasText:'二回目の合成指摘'}).waitFor();
     assert.equal(await viewer.locator('[data-act="m-take"],[data-act="dupsong"],[data-act="practice-sheets"]').count(),0);
     assert.deepEqual(await viewer.evaluate(()=>[song().take,prevSongOf(song()).take,SONGS().length]),[2,1,3]);
     assert.deepEqual(errors,[]);

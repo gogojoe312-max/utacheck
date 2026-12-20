@@ -30,3 +30,77 @@ test('render failure or changing content never replaces the last successfully pr
   const f=fixture(options),old={url:'blob:old',blob:new Blob(['old']),name:'old.pdf'};f.c.U.pdfExport=old;await f.c.savePrintPDF();assert.equal(f.c.U.pdfExport,old);assert.equal(f.c.U.pdfBuilding,false);assert.equal(f.button.disabled,false);assert.equal(f.alerts.length,1);
  }
 });
+
+// Exercise the same viewPrint source used by both LIVE entry points and the PDF renderer.
+function previewFixture() {
+  const songs = ['one','two'].map(id=>({
+    id, title:'Synthetic '+id, showId:'current', from:'previous-'+id,
+    lines:[{t:'A',label:'Singer'},{t:'B',label:'Singer'},{t:'C',label:'Singer'}]
+  }));
+  const notes = songs.flatMap(song=>[
+    {songId:song.id,showId:'current',lineIdx:0,tags:[],memo:'Keep '+song.id},
+    {songId:song.from,showId:'earlier',lineIdx:0,tags:['pitch']},
+    {songId:song.from,showId:'earlier',lineIdx:1,tags:['rhythm']},
+    {songId:song.from,showId:'earlier',lineIdx:2,tags:['good']}
+  ]);
+  const c=vm.createContext({
+    U:{view:'print',printPick:songs.map(song=>song.id)},
+    S:{songs,notes,showId:'current',shows:[],groups:[]},
+    SONGS:()=>songs,NOTES:()=>notes,VIEW:()=>false,XLOOK:{},
+    prevSongOf:song=>({id:song.from}),songMemo:id=>'Summary '+id,songName:s=>s.title,
+    showName:()=>'Rehearsal',prLook:()=>'plain',covers:(n,i)=>n.lineIdx===i,
+    blocksOf:()=>[],subOf:()=>null,lineStatus:()=>'',lyricBreakOffsets:()=>[],h:String,
+    pastHits:()=>({count:1})
+  });
+  vm.runInContext(fn('viewPrint'),c);
+  return c;
+}
+test('LIVE print preview toggles only earlier feedback for all picked songs, including cells with current notes',()=>{
+  const c=previewFixture(),before=JSON.stringify(c.S);
+  const full=c.viewPrint();
+  assert.match(full,/id="pdf-include-previous"[^>]*checked/);
+  assert.equal((full.match(/class="prp"/g)||[]).length,4);
+  c.U.printIncludePrevious=false;
+  const current=c.viewPrint();
+  assert.doesNotMatch(current,/class="prp"|（前回）|id="pdf-include-previous"[^>]*checked/);
+  assert.equal((current.match(/class="prt"/g)||[]).length,2);
+  for(const id of ['one','two']){
+    assert(current.includes('Keep '+id));
+    assert(current.includes('Summary '+id));
+  }
+  assert.equal(JSON.stringify(c.S),before);
+  c.U.printIncludePrevious=true;
+  assert.equal(c.viewPrint(),full);
+});
+test('a stale preview cannot export previous feedback after it has been switched off',async()=>{
+  const f=fixture();
+  f.c.U.printIncludePrevious=false;
+  const option={checked:false},page={dataset:{includePrevious:'true'}};
+  f.c.document.getElementById=id=>id==='prpage'?page:option;
+  await f.c.savePrintPDF();
+  assert.equal(f.alerts.length,1);
+  assert.equal(f.c.U.pdfExport,undefined);
+  assert.equal(option.disabled,false);
+  page.dataset.includePrevious='false';
+  await f.c.savePrintPDF();
+  assert.equal(f.c.U.pdfExport.pages,2);
+  assert.equal(option.disabled,false);
+});
+
+test('the original Excel layout keeps formatting on a line with only an omitted previous marker',()=>{
+  const c=previewFixture();
+  c.U.printPick=['one'];
+  c.XLOOK.one={};c.prLook=()=>'xl';
+  const song=c.S.songs[0];
+  song.lines.forEach((line,i)=>{line.cell='A'+(i+1);line.lcell='B'+(i+1);});
+  c.xlLookHTML=(so,look,fx)=>({w:500,h:200,html:so.lines.map((line,i)=>
+    fx.cell(line,i,[],`<em>original ${line.t}</em>`)).join('')});
+  const previous=c.viewPrint();
+  assert.match(previous,/class="prp"/);
+  assert.doesNotMatch(previous,/<em>original B<\/em>/);
+  c.U.printIncludePrevious=false;
+  const current=c.viewPrint();
+  assert.match(current,/<em>original B<\/em>/);
+  assert.match(current,/Keep one/);
+  assert.doesNotMatch(current,/class="prp"|Keep two/);
+});
