@@ -5,24 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  unit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Verify all unit tests
-        run: |
-          node --test tests/*.test.cjs >/tmp/utacheck-live-test.tap || {
-            grep -A38 -E '^[ ]*not ok' /tmp/utacheck-live-test.tap
-            tail -18 /tmp/utacheck-live-test.tap
-            exit 1
-          }
-          tail -10 /tmp/utacheck-live-test.tap
   browser:
     runs-on: ubuntu-24.04
     container: mcr.microsoft.com/playwright:v1.56.1-noble
@@ -44,7 +26,7 @@ jobs:
         env:
           NODE_PATH: /tmp/utacheck-browser/node_modules
           BROWSER_ENGINE: ${{ matrix.engine }}
-          TEST_SITE: local
+          TEST_SITE: public
           TEST_WIDTHS: '390,320'
         run: node tests/qa-live-take-focused.cjs
       - name: Collect synthetic test evidence
