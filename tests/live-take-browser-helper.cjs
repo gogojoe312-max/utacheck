@@ -8,7 +8,11 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
   const contexts = [], errors = [];
   let publication;
   async function client(member) {
-    const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+    // WebKit's private contexts reject IndexedDB writes that contain workbook Blobs.
+    const options={viewport:{width,height:844},serviceWorkers:'block'};
+    const context=!member && browser.browserType().name()==='webkit'
+      ? await browser.browserType().launchPersistentContext('',{...options,headless:true})
+      : await browser.newContext(options);
     contexts.push(context);
     await context.route('**/*', route=>{
       const req=route.request(), url=new URL(req.url());

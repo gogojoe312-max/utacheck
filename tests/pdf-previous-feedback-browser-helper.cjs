@@ -45,10 +45,10 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
   try {
     const bytes=await page.evaluate(async()=>{
       S=Object.assign(structuredClone(S0),{viewer:false,recMode:false,autoPub:false,ghToken:'',bkGistId:'',src:'',
-        groups:[{id:'pdf-artist',name:'合成検証',nopub:true}],groupId:'pdf-artist',
+        groups:[{id:'pdf-artist',name:'合成検証',nopub:true},{id:'pdf-private',name:'配信しない',nopub:true}],groupId:'pdf-artist',
         shows:[{id:'pdf-rehearsal',groupId:'pdf-artist',name:'合成リハ',nopub:true}],showId:'pdf-rehearsal'});
       startupRecoveryNetworkHold=true;
-      Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,overview:false,pick:[],songIdx:0,showFilter:'',draw:false});
+      Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,overview:false,pick:[],songIdx:0,showFilter:'',focus:'',draw:false,markOnly:false});
       setPrLook('xl');renderPointers.clear();scrollingUntil=0;save();await saveNow();render(true);
       const book=XLSX.utils.book_new();
       const rows=[['合成の歌割確認曲'],['作詞：合成　作曲：合成'],['甲','履歴を確認する一行目'],['乙','今回の指摘を残す二行目'],['甲','合成歌詞の最後の行']];
@@ -87,7 +87,7 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
     assert(await checkbox.isChecked());
     assert.equal(await preview.locator('.prp').count(),1);
     const withHistory=await exportPreview('with-history');
-    await checkbox.uncheck();
+    await checkbox.click();
     await page.waitForFunction(()=>!document.querySelector('#prpage .prp'));
     const expectCurrentOnly=async()=>{
       assert.equal(await checkbox.isChecked(),false);
@@ -104,9 +104,9 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
     await page.locator('[data-act="prlook"]').click();
     await page.waitForSelector('#prpage .prg');
     await expectCurrentOnly();
-    await checkbox.check();
+    await checkbox.click();
     await preview.locator('.prp').first().waitFor();
-    await checkbox.uncheck();
+    await checkbox.click();
     await page.waitForFunction(()=>!document.querySelector('#prpage .prp'));
     await page.locator('[data-act="go-live"]').click();
     await page.waitForSelector('.pastmk');
@@ -121,7 +121,7 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
     assert((await pages.nth(0).innerText()).includes(previous),'An explicitly selected earlier take keeps its own notes');
     assert((await pages.nth(1).innerText()).includes(current));
     assert(!(await pages.nth(1).innerText()).includes(previous));
-    await checkbox.check();
+    await checkbox.click();
     await pages.nth(1).locator('.prp').first().waitFor();
     assert.equal(await snapshot(),before);
     return {pdfHistoryOptional:true,pdfCurrentFeedbackAndSummaryPreserved:true,pdfPreviousTakeRemainsIndependent:true};

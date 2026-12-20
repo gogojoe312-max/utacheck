@@ -30,7 +30,8 @@ const types={'.html':'text/html','.css':'text/css','.json':'application/json','.
   }
   for(const width of process.env.TEST_WIDTHS.split(',').map(Number)){
    for(const check of [checkLiveTake,checkPDFPreviousFeedback]) {
-    const context=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+    const options={viewport:{width,height:844},serviceWorkers:'block'};
+    const context=engine==='webkit'?await require('playwright').webkit.launchPersistentContext('',{headless:true,...options}):await browser.newContext(options);
     const errors=[];
     await context.route('**/*',route=>{
       const req=route.request();
