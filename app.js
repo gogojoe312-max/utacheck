@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.111";
+const APP_VER = "16.41.58.110";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -3006,10 +3006,8 @@ const nextTake = (so) => {
   if (!so) return 2;
   if (S.recMode) return Number(so.take || 1) + 1;          // レコーディングは曲ごとの通し番号
   const same = S.songs.filter((x) => x.showId === so.showId && x.title === so.title && x.groupId === so.groupId);
-  return same.reduce((max, x) => {
-    const n = Number(x.take);
-    return Number.isSafeInteger(n) && n > max ? n : max;
-  }, 1) + 1;
+  if (!same.length) return Number(so.take || 1) + 1;
+  return Math.max.apply(null, same.map((x) => Number(x.take || 1))) + 1;
 };
 
 // EN1、EN2…は本編の後。全角・小文字・番号前の空白も同じ表記として扱う。
@@ -3026,40 +3024,32 @@ function sortSongsByTitle() {
   const cur = SONGS();
   if (cur.length < 2) return;
   const sorted = cur.slice().sort((a, b) =>
-    compareSongTitles(a.title, b.title) || ((b.take || 1) - (a.take || 1)));
+    compareSongTitles(a.title, b.title) || ((a.take || 1) - (b.take || 1)));
   const idxs = cur.map((x) => S.songs.indexOf(x)).sort((a, b) => a - b);
   idxs.forEach((pos, i) => { S.songs[pos] = sorted[i]; });
-  if (cur[U.songIdx]) U.songIdx = sorted.indexOf(cur[U.songIdx]);
   save();
 }
 
 function dupSong(id) {
-  if (!id || S.recMode || VIEW() || preview || !recordingInboxCanWrite()) return;
-  const src = SONGS().find(x => x.id === id);
-  if (!src || !Array.isArray(src.lines)) return;
-  commitFields();
-  // Share only the immutable source workbook. A take has its own arrangement,
-  // delivery choice and lyric edits, with no notes, memos or import identity.
+  if (VIEW()) return;
+  const src = S.songs.find((x) => x.id === id) || song();
+  if (!src) return;
+  const same = S.songs.filter((x) => x.showId === src.showId && x.title === src.title && x.groupId === src.groupId);
+  const take = Math.max(...same.map((x) => x.take || 1)) + 1;
   const copy = {
-    id: uid(), take: nextTake(src), from: src.id, impAt: impOf(src),
-    xlsSourceId: src.xlsSourceId || (src.preparedOriginalSha256 && "sha256-" + src.preparedOriginalSha256) || src.id,
+    id: uid(), showId: src.showId, groupId: src.groupId, title: src.title, credit: src.credit,
+    take, from: src.id, xls: src.xls, xlsAt: src.xlsAt, xlsSourceId: src.xlsSourceId || src.id,
+    sheetName: src.sheetName, blockCells: src.blockCells, blockRows: src.blockRows,
+    blocks: JSON.parse(JSON.stringify(src.blocks || {})), roster: (src.roster || []).slice(),
+    micSheet: src.micSheet, micMap: src.micMap, cols: src.cols, impAt: impOf(src),
+    lines: src.lines.map((l) => Object.assign({}, l, { parts: (l.parts || []).slice() })),
   };
-  for (const field of [
-    "showId", "groupId", "title", "credit", "mark", "sig",
-    "deliveryGroupId", "memberDeliveryOverride", "nopub", "hidden", "archive", "archived", "recoveredFromOriginalExcel",
-    "xls", "xlsAt", "sheetName", "preparedOriginalSha256", "preparedWorkbookMembers", "useWorkbookArrangement",
-    "blockCells", "blockRows", "blocks", "roster", "micSheet", "micMap", "cols", "lines"
-  ]) {
-    if (src[field] !== undefined) copy[field] = JSON.parse(JSON.stringify(src[field]));
-  }
-  const source = subKey(src.id), target = subKey(copy.id);
-  for (const table of [S.subs, S.subsMan, S.gsubs, S.assignmentEdits]) {
-    if (table?.[source] != null) table[target] = JSON.parse(JSON.stringify(table[source]));
-  }
-  const at = S.songs.findIndex(x => x.showId === src.showId && x.title === src.title && x.groupId === src.groupId);
-  S.songs.splice(at, 0, copy);
+  // 新しいテイクを、その曲のかたまりの先頭に置く（最新から順に見えるように）
+  const at = Math.min.apply(null, same.map((x) => S.songs.indexOf(x)));
+  S.songs.splice(Math.max(0, at), 0, copy);
   U.songIdx = SONGS().indexOf(copy);
   U.picker = false;
+  autoSubs();
   save(); schedulePush(); render();
 }
 const song = () => { if (S.recMode) return recSong(); const a = SONGS(); return a[Math.min(U.songIdx, a.length - 1)] || null; };
@@ -8012,8 +8002,8 @@ function renderSheet() {
             style="text-align:left;margin-bottom:8px;${!many && x && songDeliveryGroupId(x) === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
           <button class="ghost" data-act="m-setgroup" data-id="" style="text-align:left;color:var(--dim);${!many && x && !songDeliveryGroupId(x) ? "background:var(--accent);color:#0A0A0A" : ""}">なし（配信しない）</button></div>`
       : `<div class="sec">
-          ${many || !x || S.recMode || preview || VIEW() ? "" : B("m-take", "＋ テイクを追加")}
           ${B("m-mark", (many ? "印を付ける／外す" : ((S.songs.find((y) => y.id === U.menu.id) || {}).mark ? "★ 印を外す" : "★ 印を付ける")))}
+          ${many ? "" : B("practice-sheets","歌詞・譜面 ／ TAKE")}
           ${many ? "" : B("song-rename", "曲名を変更")}
           ${many ? "" : B("lyric-size", "歌詞の表示範囲を変更")}
           ${B("m-pdf", "PDFにする")}
@@ -8102,7 +8092,7 @@ ${shows}</div>
       </div>
       <div class="sec"><h4>曲</h4>${list}
         ${song() && !VIEW() ? `<button class="ghost" data-act="dupsong" data-id="${song().id}" style="margin-top:8px">
-          ＋ テイクを追加（テイク${nextTake(song())}）</button>
+          テイク${nextTake(song())} を作る</button>
   ` : ""}
       </div>
       ${VIEW() && pickerUnread.size ? `<div class="sec">
@@ -8972,31 +8962,19 @@ async function savePrintPDF() {
   const finishProgress=typeof OperationProgress!=="undefined" ? OperationProgress.begin("PDFを準備中…") : ()=>{};
   const view=U.view,before=JSON.stringify(S),buttons=Array.from(document.querySelectorAll('[data-act="doprint"]'));
   buttons.forEach(b=>{b.disabled=true;b.textContent="PDF作成中…";});
-  const previousOption = document.getElementById("pdf-include-previous");
-  if (previousOption) previousOption.disabled = true;
   try{
     if(U.lookWait)await U.lookWait;
     if(document.fonts?.ready)await document.fonts.ready;
     if(U.view!==view||JSON.stringify(S)!==before)throw new Error("内容が変わりました。PDF画面を開き直してください。");
     fitPrintDOM();
     const page=document.getElementById("prpage");
-    if (view === "print" && page?.dataset?.includePrevious !== undefined &&
-        page.dataset.includePrevious !== String(U.printIncludePrevious !== false)) {
-      throw new Error("プレビューの更新後に、もう一度PDFで保存を押してください。");
-    }
     const title=S.recMode?(recSong()?.title||"REC歌割表"):(U.printPick?.length===1?songName(SONGS().find(s=>s.id===U.printPick[0])||{}):showName())||"歌チェック";
     const result=await PrintPDF.create({root:page,filename:title+".pdf"});
     if(U.view!==view||document.getElementById("prpage")!==page||JSON.stringify(S)!==before)throw new Error("作成中に内容が変わりました。もう一度PDFを作成してください。");
     closePdfExport();U.pdfExport={blob:result.blob,name:result.filename,pages:result.pages,url:URL.createObjectURL(result.blob)};
     U.menu={kind:"pdf-export"};renderSheet();
   }catch(e){alert("PDFを作成できませんでした。\n"+(e.message||"時間をおいてもう一度お試しください。"));}
-  finally {
-    finishProgress();
-    U.pdfBuilding=false;
-    buttons.forEach(b=>{b.disabled=false;b.textContent="PDFで保存";});
-    const option = document.getElementById("pdf-include-previous");
-    if (option) option.disabled = false;
-  }
+  finally{finishProgress();U.pdfBuilding=false;buttons.forEach(b=>{b.disabled=false;b.textContent="PDFで保存";});}
 }
 
 function closeExcelExport() {
@@ -9668,7 +9646,7 @@ function recSongActionsHTML(id) {
   const action = (act, label, danger = false) => `<button class="organize-action" data-act="${act}" data-id="${h(so.id)}"${danger ? ' style="color:var(--bad)"' : ""}>${label}</button>`;
   return `<button class="sp" data-act="closemenu" aria-label="閉じる"></button><div class="sheet organize-sheet" role="dialog" aria-modal="true" aria-label="曲の操作">
     <div class="row"><b class="grow settings-song-title">${h(so.title)}</b><button class="chip" data-act="closemenu">閉じる</button></div>
-    ${(S.plan?.slots || []).some(slot => slot.songId === (typeof recordingPlanSourceId === "function" ? recordingPlanSourceId(so.id) : so.id)) ? action("rec-song-plan", "進行表をひらく") : ""}${action("song-rename", "曲名を変更")}${action("lyric-size", "歌詞の表示範囲を変更")}${action("rpdf", "PDFにする")}${action("rec-classify", "日付・アーティストを変更")}${action("rdel", "曲を削除", true)}
+    ${(S.plan?.slots || []).some(slot => slot.songId === (typeof recordingPlanSourceId === "function" ? recordingPlanSourceId(so.id) : so.id)) ? action("rec-song-plan", "進行表をひらく") : ""}${action("practice-sheets","歌詞・譜面 ／ TAKE")}${action("song-rename", "曲名を変更")}${action("lyric-size", "歌詞の表示範囲を変更")}${action("rpdf", "PDFにする")}${action("rec-classify", "日付・アーティストを変更")}${action("rdel", "曲を削除", true)}
   </div>`;
 }
 
@@ -11382,17 +11360,8 @@ function viewPrint() {
   if (prLook() !== "plain" && originalLayoutSongs.some((so) => (so.xls || so.xlsSourceId || so.sheetName) && XLOOK[so.id] === undefined)) {
     U.lookWait = ensureLooks(originalLayoutSongs).then(() => { U.lookWait = null; if (U.view === "print") render(); });
   }
-  const includePrevious = U.printIncludePrevious !== false;
-  const allNotes = NOTES();
   const body = picked.map((so) => {
-    const ns0 = allNotes.filter((n) => n.songId === so.id && n.showId === S.showId);
-    const previous = includePrevious ? prevSongOf(so) : null;
-    const previousLines = new Set();
-    if (previous && previous.id !== so.id) {
-      for (const note of allNotes) {
-        if (note.songId === previous.id && !note.tags.includes("good")) previousLines.add(note.lineIdx);
-      }
-    }
+    const ns0 = NOTES().filter((n) => n.songId === so.id && n.showId === S.showId);
     const mm = songMemo(so.id);
 
     // 1行ぶんの歌詞を、指摘の印つきで組み立てる
@@ -11400,7 +11369,7 @@ function viewPrint() {
     const cellHTML = (l, i, cs, rawHTML) => {
       const ns = ns0.filter((n) => covers(n, i));
       if (l.cut && !cs) return `<s style="color:#888">${lyricTextHTML(l)}</s>` + cellMarks(l, i, ns);
-      if (rawHTML && !ns.length && !previousLines.has(i) && !lyricBreakOffsets(l).length) return rawHTML;
+      if (rawHTML && !ns.length && !pastHits(so.id, i).count && !lyricBreakOffsets(l).length) return rawHTML;
       const chars = Array.from(l.t);
       const wrapCS = (x, ci) => (cs && cs[ci] ? `<span style="${cs[ci]}">${x}</span>` : x);
       const mark = (n) => {
@@ -11425,7 +11394,8 @@ function viewPrint() {
         return `[${t}${n.pitch ? " " + pitchLabel(n.pitch) : ""}${n.memo ? " " + n.memo : ""}]`;
       };
       let cells = ns.filter((n) => n.from == null && n.lineIdx === i).map((n) => `<b class="prt">${h(mark(n))}</b>`).join("");
-      if (previousLines.has(i)) cells += `<span class="prp">（前回）</span>`;
+      const past = pastHits(so.id, i);
+      if (past.count) cells += `<span class="prp">（前回）</span>`;
       return cells;
     }
     const nameHTML = (l, i) => {
@@ -11583,14 +11553,8 @@ function viewPrint() {
   return `
   <div class="hd noprint"><button class="ic" data-act="go-live">‹</button><b>PDF・印刷</b>
     <span class="grow"></span>
-    <button class="chip sm" data-act="doprint" style="background:var(--accent);color:#0A0A0A">PDFで保存</button></div>
-  ${picked.length ? `<div class="noprint row" style="padding:0 14px 8px;flex-wrap:wrap">
-    <label class="row grow" style="min-height:44px;font-size:14px;white-space:nowrap">
-      <input id="pdf-include-previous" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${includePrevious ? "checked" : ""} ${U.pdfBuilding ? "disabled" : ""}>
-      前回の指摘を含める
-    </label>
     ${picked.some((so) => so.xls || so.xlsSourceId || so.sheetName) ? `<button class="chip sm" data-act="prlook">${prLook() === "plain" ? "Excelの見た目" : "見やすい並び"}</button>` : ""}
-  </div>` : ""}
+    <button class="chip sm" data-act="doprint" style="background:var(--accent);color:#0A0A0A">PDFで保存</button></div>
   ${U.lookWait ? `<div class="noprint" style="padding:8px 14px;font-size:11px;color:var(--dim)">元のExcelの見た目を読んでいます…</div>` : ""}
   ${noGrid.length ? `<div class="noprint" style="padding:8px 14px;font-size:11px;color:var(--bad)">
     ${h(noGrid.map((x) => songName(x)).join("、"))} は元の並びを再現できません。Excelから読み込み直すと同じ並びになります。</div>` : ""}
@@ -11600,7 +11564,7 @@ function viewPrint() {
       ${anyLook ? "この歌割表は横長なので" : "この曲は歌割表が横に2段あるので"}、紙は<b>横向き</b>で組んでいます。
       PDFも横向きで保存します。
     </div>` : ""}
-    <div class="pr${needWide ? " land" : ""}" id="prpage" data-include-previous="${includePrevious}">${body}</div>
+    <div class="pr${needWide ? " land" : ""}" id="prpage">${body}</div>
     ${body ? "" : `<p class="noprint" style="padding:30px;text-align:center;color:var(--dim);font-size:13px">この公演には曲がありません</p>`}
     <div class="noprint" style="height:40px"></div>
   </div>`;
@@ -11667,7 +11631,7 @@ function viewSetup() {
         impOf(x) ? ` ・ 取り込み ${impLabel(impOf(x))}` : ""}${
         staleBy(x) ? `<span style="color:#F0B23C"> ・ 古い（別の公演に ${impLabel(staleBy(x))} 版）</span>` : ""}</div>
       </button>
-      <button class="organize-more" data-act="songmenu" data-id="${h(x.id)}" data-i="${i}" aria-label="${h(songName(x))}の操作">⋯</button>
+      <button class="organize-more" data-act="songmenu" data-i="${i}" aria-label="${h(songName(x))}の操作">⋯</button>
     </div>`;
   }).join("");
   const bar = `<div class="chips" style="margin-bottom:10px">
@@ -11798,7 +11762,6 @@ const verifiedBackupWidgetReplay = new WeakSet();
 document.addEventListener('click', async event => {
   const field=event.target;
   if (!field || field.tagName!=='INPUT' || !['checkbox','radio'].includes(field.type) || VIEW() || preview || verifiedBackupWidgetReplay.has(field)) return;
-  if (field.id === "pdf-include-previous") return; // Preview only, no edit to back up.
   event.preventDefault();event.stopImmediatePropagation();
   if (!await automaticBackupBeforeEdit('option-edit') || !field.isConnected) return;
   verifiedBackupWidgetReplay.add(field);try { field.click(); } finally { verifiedBackupWidgetReplay.delete(field); }
@@ -12130,11 +12093,7 @@ document.addEventListener("click", async (e) => {
       break;
     }
     case "sorttitle": sortSongsByTitle(); schedulePush(); render(); break;
-    case "songmenu": {
-      const target = id ? SONGS().find(so => so.id === id) : SONGS()[i];
-      if (!target || S.recMode || VIEW() || preview) break;
-      U.menu = { kind: "song", id: target.id }; renderSheet(); break;
-    }
+    case "songmenu": U.menu = { kind: "song", id: SONGS()[i] ? SONGS()[i].id : "" }; renderSheet(); break;
     case "m-mark": {
       const ids = U.menu.ids || [U.menu.id];
       const anyOff = ids.some((sid) => !(S.songs.find((y) => y.id === sid) || {}).mark);
@@ -12146,14 +12105,25 @@ document.addEventListener("click", async (e) => {
       break;
     }
     case "markonly": U.markOnly = !U.markOnly; render(); break;
+    case "practice-sheets": {
+      const rec=U.menu?.kind==="rec-song-actions",item=(rec?S.rsongs:S.songs).find(x=>x.id===U.menu?.id);
+      if(item&&!VIEW()){U.menu=null;renderSheet();await practiceSheets(item,rec)}break;
+    }
     case "m-rename":
     case "song-rename": openSongRename(U.menu); break;
-    case "m-take": {
-      if (U.menu?.kind !== "song" || U.menu.ids?.length) break;
-      const sourceId = U.menu.id;
-      U.menu = null; renderSheet();
-      dupSong(sourceId);
-      break;
+    case "m-take": { const q = U.menu.id; U.menu = null; dupSong(q); break; }
+    case "m-takenum": {
+      const x = S.songs.find((y) => y.id === U.menu.id); U.menu = null;
+      if (x) {
+        const v = prompt("テイク番号\n（1にすると「テイク◯」の表記が消えます）", String(x.take || 1));
+        if (v != null) {
+          const n = Math.max(1, Math.min(99, Math.round(Number(v)) || 1));
+          x.take = n;
+          orderTakes();
+          save(); schedulePush();
+        }
+      }
+      render(); break;
     }
     case "m-group": U.menu = { ...U.menu, kind: "group" }; renderSheet(); break;
     case "m-chk": { const q = U.menu.id; U.menu = null; exportCheckXlsx(q); render(); break; }
@@ -13576,12 +13546,6 @@ async function submitRecordingDateRename(form) {
 }
 
 document.addEventListener("change", (e) => {
-  if (e.target.id === "pdf-include-previous" && U.view === "print") {
-    U.printIncludePrevious = e.target.checked;
-    e.target.blur();
-    render();
-    return;
-  }
   if (e.target.id === "org-folder") {
     const fresh = e.target.value === "__new_folder__";
     document.getElementById("org-new-folder-row").hidden = !fresh;
@@ -17467,6 +17431,72 @@ async function initializeRecordingInboxOwner() {
 }
 void initializeRecordingInboxOwner();
 
+
+
+// Private per-song practice sheets. Originals never enter shared song state.
+async function practiceSheets(so,rec){
+ if(!so||VIEW())return;
+ const key=JSON.stringify([rec?'rec':'live',so.groupId,so.showId,so.id]);
+ const dialog=document.createElement('dialog');
+ dialog.style.cssText='width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;background:#14171e;color:#fff;padding:0;margin:0;border:0;overflow:hidden';
+ dialog.innerHTML='<style>.pt{display:flex;gap:6px;padding:5px 10px;align-items:center;overflow-x:auto;flex-shrink:0}.pt>*{flex-shrink:0}.pt button,.pt select,.pt input{font:600 14px system-ui;border:0;border-radius:9px;padding:10px;color:white;background:#313744;min-height:40px}.pt button.active{background:#b0d3ff;color:#12213a}.pt select{max-width:46vw}.pt button:disabled{opacity:.45}.ptview{overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;padding:8px}.ptpage{background:#fff;color:#111;position:relative;margin-bottom:12px;touch-action:pan-x pan-y}.ptpage canvas,.ptpage img{width:100%;height:auto;display:block}.ptpage button{position:absolute;transform:translate(-50%,-50%);border-radius:6px;color:#fff;background:#b1283b;min-width:25px;min-height:25px;font:bold 14px system-ui;max-width:140px;padding:3px;overflow-wrap:anywhere;white-space:pre-wrap;border:1px solid white}.ptpage button.bar{background:#1745ae}.ptpage button.memo{color:#191919;background:#ffe58d}</style><section style="display:flex;flex-direction:column;height:100%;box-sizing:border-box;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)"><div class="pt"><strong style="flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis"></strong><button>閉じる</button></div><div class="pt"><select aria-label="資料"></select><button>＋ 譜面</button><button>原本</button><button>削除</button></div><div class="pt"><select aria-label="テイク"></select><button>＋ TAKE</button><button>−</button><button>＋</button></div><div class="pt"><button>閲覧</button><button>○</button><button>×</button><button>メモ</button><button>小節</button><input type="number" min="1" max="9999" value="1" style="width:60px" aria-label="小節番号"></div><small style="padding:4px 12px;color:#bfd3e5">この端末に保存 ・ 印をタップで編集／削除</small><div class="ptview"></div></section>';
+ const [close,add,original,remove,plus,out,zin,...modes]=dialog.querySelectorAll('button'),[docs,takes]=dialog.querySelectorAll('select'),num=dialog.querySelector('input'),view=dialog.querySelector('.ptview'),note=dialog.querySelector('small');
+ dialog.querySelector('strong').textContent=so.title;
+ document.body.append(dialog);dialog.showModal();
+ let db,url,seq=0,mode=0,zoom=1,rev=0,pdf,busy=false;
+ const release=()=>{if(url)URL.revokeObjectURL(url);url=null;pdf?.destroy();pdf=null};
+ close.onclick=()=>dialog.close();dialog.onclose=()=>{seq++;release();db?.close();dialog.remove()};
+ const req=q=>new Promise((ok,no)=>{q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+ const error=()=>alert('保存または表示できませんでした。空き容量とファイルを確認してください。');
+ try{
+ const op=indexedDB.open('utacheck-private-scores',1);
+ op.onupgradeneeded=()=>{op.result.createObjectStore('songs');op.result.createObjectStore('files')};db=await req(op);
+ const read=(s,k)=>req(db.transaction(s).objectStore(s).get(k));
+ const data=await read('songs',key)||{rev:0,docs:[{id:'lyrics',name:'歌詞',takes:[[]]}]};rev=data.rev;
+ let current=data.docs[0],take=0;
+ const save=async(file,drop)=>{
+ if(busy||VIEW())return;busy=true;dialog.querySelector('section').inert=true;
+ try{await new Promise((ok,no)=>{const tx=db.transaction(['songs','files'],'readwrite'),s=tx.objectStore('songs'),q=s.get(key);
+ tx.oncomplete=ok;tx.onabort=no;q.onsuccess=()=>{if((q.result?.rev||0)!==rev){tx.abort();return}
+ if(file)tx.objectStore('files').put(file,current.id);if(drop)tx.objectStore('files').delete(drop);
+ data.rev=++rev;s.put(data,key)}});
+ note.textContent='端末に保存済み ・ 印をタップで編集／削除';return true
+ }catch{alert('変更は保存されませんでした。再度開いてください。');dialog.close();return false}finally{busy=false;dialog.querySelector('section').inert=false}};
+ function scale(){view.querySelectorAll('.ptpage').forEach(p=>p.style.width=zoom*100+'%')}
+ out.onclick=()=>{zoom=Math.max(1,zoom-.5);scale()};zin.onclick=()=>{zoom=Math.min(4,zoom+.5);scale()};
+ modes.forEach((b,i)=>b.onclick=()=>{mode=i;modes.forEach(x=>x.classList.toggle('active',x===b))});modes[0].click();
+ function paint(){
+ view.querySelectorAll('.ptpage').forEach(p=>{p.querySelectorAll('button').forEach(b=>b.remove());
+ current.takes[take].filter(m=>m.p===p.dataset.p).forEach(m=>{
+ const b=document.createElement('button');b.textContent=m.t;b.className=m.c;b.style.left=m.x+'%';b.style.top=m.y+'%';
+ b.onclick=async e=>{e.stopPropagation();let v=m.c==='mark'?(confirm('印を削除しますか？')?'':null):prompt('編集（空欄で削除）',m.t);
+ if(v==null)return;if(v.trim())m.t=v.trim();else current.takes[take]=current.takes[take].filter(x=>x!==m);if(await save())paint()};p.append(b)})})}
+ function page(n){let p=document.createElement('div');p.className='ptpage';p.dataset.p=String(n);view.append(p);scale();
+ p.onclick=async e=>{if(!mode||busy)return;const r=p.getBoundingClientRect(),x=Math.min(96,Math.max(4,(e.clientX-r.left)*100/r.width)),y=(e.clientY-r.top)*100/r.height;
+ let t=mode===3?prompt('メモ'):mode===4?num.value:modes[mode].textContent;if(!t?.trim())return;
+ if(mode===4){if(!num.checkValidity())return;num.value=String(+t+1)}
+ current.takes[take].push({p:p.dataset.p,x,y,t,c:mode===4?'bar':mode===3?'memo':'mark'});if(await save())paint()};return p}
+ function tabs(){docs.replaceChildren(...data.docs.map(d=>new Option(d.name,d.id)));docs.value=current.id;
+ takes.replaceChildren(...current.takes.map((_,i)=>new Option('TAKE '+(i+1),i)));takes.value=take;original.disabled=remove.disabled=current.id==='lyrics'}
+ async function show(){const token=++seq;release();tabs();view.replaceChildren();view.scrollTo(0,0);modes[0].click();zoom=1;
+ if(current.id==='lyrics'){so.lines.forEach((l,i)=>{const p=page(i);p.style.cssText+=';padding:14px 16px;box-sizing:border-box;line-height:1.6;margin-bottom:1px;font-size:17px';p.textContent=l.t||'　'});paint();return}
+ const file=await read('files',current.id);if(seq!==token)return;url=URL.createObjectURL(file);
+ if(/\.pdf$/i.test(file.name)||file.type==='application/pdf'){
+ const doc=await pdfjsLib.getDocument({data:await file.arrayBuffer(),isEvalSupported:false}).promise;if(seq!==token){doc.destroy();return}pdf=doc;
+ for(let n=1;n<=doc.numPages;n++){const pg=await doc.getPage(n);if(seq!==token)return;
+ const v=pg.getViewport({scale:1500/Math.max(pg.view[2]-pg.view[0],pg.view[3]-pg.view[1])}),can=document.createElement('canvas');can.width=v.width;can.height=v.height;
+ await pg.render({canvasContext:can.getContext('2d'),viewport:v}).promise;if(seq!==token)return;page(n).append(can);paint()}
+ }else{const im=new Image();im.src=url;await im.decode();if(seq===token){page(1).append(im);paint()}}}
+ docs.onchange=()=>{current=data.docs[docs.selectedIndex];take=0;show().catch(error)};
+ takes.onchange=()=>{take=takes.selectedIndex;paint()};
+ plus.onclick=async()=>{current.takes.push(current.takes[take].filter(x=>x.c==='bar').map(x=>({...x})));take=current.takes.length-1;if(await save()){tabs();paint()}};
+ original.onclick=()=>{if(!url)return;const a=document.createElement('a');a.href=url;a.download=current.name;a.click()};
+ remove.onclick=async()=>{if(!confirm(current.name+' と全テイクの印を端末から削除しますか？'))return;const id=current.id;data.docs.splice(data.docs.indexOf(current),1);current=data.docs[0];take=0;if(await save(null,id))show().catch(error)};
+ add.onclick=()=>{const f=document.createElement('input');f.type='file';f.accept='application/pdf,image/png,image/jpeg,image/webp,image/heic,.pdf';f.onchange=async()=>{const file=f.files[0];if(!file)return;
+ current={id:crypto.randomUUID(),name:file.name,takes:[[]]};data.docs.push(current);take=0;if(await save(file))show().catch(error)};f.click()};
+ await show();
+ }catch{error()}
+}
 
 
 // Private session annotations never enter the song, sharing or recording ledger.

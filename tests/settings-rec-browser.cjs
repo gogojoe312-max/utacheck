@@ -4,8 +4,6 @@ const playwright=require('playwright'),assert=require('node:assert/strict'),fs=r
 const {checkAbsenceNavigation}=require('./absence-navigation-browser-helper.cjs');
 const {checkAbsenceMemberReturn}=require('./absence-member-return-browser-helper.cjs');
 const {checkAbsenceReplacement}=require('./absence-replacement-browser-helper.cjs');
-const {checkLiveTake}=require('./live-take-browser-helper.cjs');
-const {checkPDFPreviousFeedback}=require('./pdf-previous-feedback-browser-helper.cjs');
 const {checkPDFClipping}=require('./pdf-clipping-browser-helper.cjs');
 const {checkPassiveAudio}=require('./passive-audio-browser-helper.cjs');
 const {checkRecordingPreparation}=require('./recording-preparation-browser-helper.cjs');
@@ -131,7 +129,6 @@ async function readableTitles(page,rec){
    await mode(page,true);await readableTitles(page,true);assert.equal(await page.getByText('RECはすべて本人用です',{exact:false}).count(),0);
    await page.locator('[data-act="ruse"][data-id="rec-a"]').scrollIntoViewIfNeeded();await screenshot(page,width,'rec-titles');
    await page.locator('[data-act="rec-song-actions"][data-id="rec-a"]').click();const recMenu=page.getByRole('dialog',{name:'曲の操作',exact:true});
-   assert.equal(await recMenu.locator('[data-act="practice-sheets"],[data-act="m-take"]').count(),0);
    for(const action of ['rpdf','rec-classify','rdel'])assert.equal(await recMenu.locator('[data-act="'+action+'"]').count(),1);
    await recMenu.locator('[data-act="rpdf"]').click();await page.waitForSelector('#prpage');assert.equal(await page.evaluate(()=>U.view),'recprint');assert.equal(await page.locator('#prpage .prs').count(),1);
    const expected=JSON.parse(original);
@@ -164,8 +161,6 @@ async function readableTitles(page,rec){
    const lyricBreakResult=await checkLyricBreaks(page,width,{mode,assertFits,screenshot});
    const lyricSizeResult=await checkLyricSize(page,width,{mode,assertFits,screenshot});
    const pdfClippingResult=await checkPDFClipping(page,width,{screenshot});
-   const pdfPreviousFeedback=await checkPDFPreviousFeedback(page,width,{screenshot});
-   const liveTakeResult=await checkLiveTake(page,width,{browser,screenshot});
    const memberStartDayResult=await checkMemberStartDay(page,width,{screenshot});
    const memberFeedbackStartResult=await checkMemberFeedbackStart(page,width,{screenshot});
    const noteNavigationDeliveryResult=await checkNoteNavigationDelivery(page,width,{screenshot});
@@ -238,7 +233,7 @@ async function readableTitles(page,rec){
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
    contexts.add(audioContext);await audioContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
    const passiveAudioResult=await checkPassiveAudio(audioContext,origin,width,{screenshot});await audioContext.close();contexts.delete(audioContext);
-   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...pdfPreviousFeedback,...liveTakeResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...rehearsalSending,...memberLinkSwitchResult,...memberProtectedStartup,...memberShowParity,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,...blockedMemberDelivery,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
+   results.push({width,memberRoster,legacyMemberRoster,cleanMemberRoster,arrangementDevice,progressConnection,...folderResult,...recordingBrowseResult,...absenceResult,...newAbsenceResult,...absenceReplacementResult,...absenceNavigationResult,...absenceMemberReturnResult,...lyricBreakResult,...lyricSizeResult,...pdfClippingResult,...memberStartDayResult,...memberFeedbackStartResult,...noteNavigationDeliveryResult,...rehearsalSending,...memberLinkSwitchResult,...memberProtectedStartup,...memberShowParity,...recSegmentResult,...recAddedBarsResult,...liveNoteResult,...recAutoResult,...recHeadcountResult,...recScrollResult,...recOriginalOKResult,...passiveAudioResult,...dotRecResult,...liveShowResult,...ownerShowLinkResult,...liveNameResult,...wordPlanResult,...scopedFolderResult,...allHeadingResult,...largePickerResult,...publicationStatusResult,...freeRecordingResult,...songDeliveryResult,...blockedMemberDelivery,excelOriginal:excelCheck,settings:true,pdfLiveRecView:true,fullTitles:true,footer:true,draftPreserved:true,saveErrorVisible:true});
   }
   assert.deepEqual(errors,[]);assert.equal(blocked.filter(x=>x.method!=='GET').length,0);
   const report={passed:true,engine,results,errors,blocked,externalRequestsAllowed:0,syntheticDataOnly:true};
