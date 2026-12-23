@@ -570,3 +570,22 @@ for(const modified of [false,true])test('first owner refresh tolerates only line
  if(modified){assert.equal(result.code,'LOCAL_SAVE_UNCONFIRMED');assert.equal(f.run("S.songs[0].title"),'Edited while acquiring the lock');assert(!f.run("S.privatePreparations?.['schedule-example']"))}
  else assert.equal(result.status,'applied',JSON.stringify(result));
 });
+
+test('opted-in owner connection confirms a saved receipt without relying on the member credential',async()=>{
+ const f=await setup({token:'',source:async({options,manifest})=>{
+  assert.equal(options.token,READ_TOKEN);
+  return {status:'ready',manifest,sourceSha:'a'.repeat(40)};
+ }});
+ const writes=[];
+ f.c.PreparationResults={...require('../preparation-results.js'),write:async x=>{
+  writes.push([x.token===READ_TOKEN,x.isActive(),x.report.operations[0].status]);
+  return {status:'confirmed',sequence:x.report.sequence};
+ }};
+ assert.equal((await f.c.PrivatePreparationUI.connectReadCredential(READ_TOKEN,()=>true,true)).status,'connected');
+ assert.equal(f.idb.record(AUTH_KEY).receipts,true);
+ await f.c.PrivatePreparationUI.receive(true);
+ assert.deepEqual(writes,[[true,true,'applied']]);
+ assert.equal(f.run('S.ghToken'),'');
+ assert(!f.run('JSON.stringify(S)').includes(READ_TOKEN));
+ assert.equal(f.c.PrivatePreparationUI.getResultStatus().status,'confirmed');
+});

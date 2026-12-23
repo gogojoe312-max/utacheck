@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.118";
+const APP_VER = "16.41.58.119";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -11881,6 +11881,7 @@ document.addEventListener('click', async event => {
   const field=event.target;
   if (!field || field.tagName!=='INPUT' || !['checkbox','radio'].includes(field.type) || VIEW() || preview || verifiedBackupWidgetReplay.has(field)) return;
   if (field.id === "pdf-include-previous") return; // Preview only, no edit to back up.
+  if (field.matches?.("dialog[data-private-preparation-connection] [data-owner-receipts]")) return; // Unsaved consent only. Connection commit verifies its own storage.
   event.preventDefault();event.stopImmediatePropagation();
   if (!await automaticBackupBeforeEdit('option-edit') || !field.isConnected) return;
   verifiedBackupWidgetReplay.add(field);try { field.click(); } finally { verifiedBackupWidgetReplay.delete(field); }
