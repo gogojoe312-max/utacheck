@@ -433,6 +433,57 @@
     }
     return validatedScope(scope);
   }
+  // An already bound editor needs a route check, not a second restore.
+  // Inspect every routing row (including hidden rows and other groups for
+  // collisions), without cloning lyrics, recordings, workbooks or backups.
+  // Never put this projection in the editor or serialize it as a publication.
+  function boundScope(state,packet,gid,expectedShowIds){
+    const input=copy(packet);
+    if(!ident(gid)||!Array.isArray(input?.targets)||input.targets.length!==1)fail('target-invalid');
+    const sha=input.targets[0]?.sourceSha256;
+    if(typeof sha!=='string'||!HASH.test(sha))fail('source-hash-invalid');
+    function record(x){
+      if(!object(x)||!plainPrototype(x))fail('unsafe-data');
+      return x;
+    }
+    function get(obj,k){
+      const d=Object.getOwnPropertyDescriptor(obj,k);
+      if(!d||!own(d,'value')||!d.enumerable)fail('unsafe-data');
+      return d.value;
+    }
+    function project(rows,fields){
+      if(!Array.isArray(rows)||!plainPrototype(rows)||rows.length>MAX_STATE_NODES||Reflect.ownKeys(rows).length!==rows.length+1)fail('state-invalid');
+      const out=[];
+      for(let i=0;i<rows.length;i++){
+        const row=record(get(rows,i)),item=Object.create(null);
+        for(const key of fields){
+          if(!own(row,key)){if(key in row)fail('unsafe-data');continue;}
+          const value=get(row,key);
+          if(value!=null&&!['string','number','boolean'].includes(typeof value))fail('unsafe-data');
+          item[key]=key==='key'&&value!=null&&value!==''?true:value;
+        }
+        out.push(item);
+      }
+      return out;
+    }
+    record(state);
+    if(!own(state,'recoveredShowSources'))fail('source-receipt-missing');
+    const receipts=record(get(state,'recoveredShowSources'));
+    if(!own(receipts,sha))fail('source-receipt-mismatch');
+    const receipt=record(get(receipts,sha)),source=record(get(receipt,'source'));
+    const fields=['id','groupId','deliveryGroupId','deliveryMode','hidden','archived','archive','nopub'];
+    const routes={
+      groups:project(get(state,'groups'),['id','name','nopub','gistId','src','key','enc','encrypted','recordingOnly']),
+      shows:project(get(state,'shows'),[...fields,'name','folder','recoverySource','recoveredSourceShowId']),
+      songs:project(get(state,'songs'),[...fields,'showId','memberDeliveryOverride','recoveredFromOriginalExcel']),
+      recoveredShowSources:{[sha]:{source:{sha256:get(source,'sha256')},focusGroupId:get(receipt,'focusGroupId')}}
+    };
+    const target=implementationPlan(routes,input).targets[0];
+    if(target.groupId!==gid||expectedShowIds!==undefined&&JSON.stringify(copy(expectedShowIds))!==JSON.stringify(target.showIds))fail('existing-destination-conflict');
+    // Use the unchanged routing snapshot. The reconnect planner's output state
+    // must never enable a disconnected or private destination here.
+    return implementationExtend(routes,target);
+  }
   // This is a shape/scope check, not an authenticity or freshness check.
   // The transport must hash the exact fetched bytes against expectedRemoteSha256
   // and check that same version again immediately before writing.
@@ -738,7 +789,7 @@
       equivalentRemoteShowIds:[...equivalentIds]};
   }
   function guarded(fn,args){try{return fn(...args);}catch(error){if(failures.has(error))throw error;fail('unsafe-data');}}
-  const api=Object.freeze({nativeSongFilter:(...args)=>guarded(nativeSongFilter,args),checkMixedRows:(...args)=>guarded(checkMixedRows,args),mergeOwnerPublication:(target,remote,local,previousMixed)=>guarded(implementationMerge,[target,remote,local,undefined,true,previousMixed]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
+  const api=Object.freeze({boundScope:(...args)=>guarded(boundScope,args),nativeSongFilter:(...args)=>guarded(nativeSongFilter,args),checkMixedRows:(...args)=>guarded(checkMixedRows,args),mergeOwnerPublication:(target,remote,local,previousMixed)=>guarded(implementationMerge,[target,remote,local,undefined,true,previousMixed]),verifyUnchangedManaged:(...args)=>guarded(implementationUnchangedManaged,args),plan:(...args)=>guarded(implementationPlan,args),extendForOwnedShows:(...args)=>guarded(implementationExtend,args),verifyPublication:(...args)=>guarded(implementationVerify,args),mergePublication:(...args)=>guarded(implementationMerge,args)});
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   root.RecoveryDeliveryScope=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

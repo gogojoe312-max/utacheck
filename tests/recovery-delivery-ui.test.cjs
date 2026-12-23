@@ -832,6 +832,59 @@ test('an authenticated reformatted exact receipt clears even the old uncertain l
  assert.equal(f.c.RecoveryDelivery.pending('g'),false);
 });
 
+test('single-owner data-limit hold recovers with over 100 MiB of unrelated material and only the chosen private-show song',async()=>{
+ const f=await fixture(),plan=Scope.plan(f.c.S,f.packet),state=f.c.S=plan.state;
+ const binding={...clone(plan.targets[0]),status:'blocked',lastFailure:'元資料も含むデータ量が確認上限を超えたため、削除・送信せず停止しました。',
+  preservedShowIds:[],heldLocalShowIds:[],managedLocalShowIds:['show']};
+ state.recoveryDelivery={version:2,targets:[binding]};
+ state.ghToken='SYNTHETIC_TOKEN';state.deliveryOwnerDeviceId=state.deviceId;state.autoPub=true;
+ state.groups.push({id:'private',name:'Private workshop',nopub:true});
+ state.shows.push({id:'older',name:'PRIVATE history',groupId:'private',nopub:true},
+  {id:'workshop',name:'Workshop',groupId:'private',nopub:true,deliveryMode:'song'});
+ // The same 1 MiB string occupies only one allocation but exceeds the former
+ // whole-editor limit when counted once per saved song. Never copy the library.
+ const source='PRIVATE source '+'x'.repeat(1024*1024);
+ const history=Array.from({length:101},(_,i)=>({...clone(state.songs[0]),id:'old-'+i,showId:'older',
+  groupId:'private',title:'PRIVATE song '+i,lines:[{t:source,parts:['m']}],originalText:source.slice(0,16)}));
+ state.songs.push(...history);
+ state.rsongs[0].lines=[{t:source,bars:1}];
+ state.recs.saved={size:source.length,dur:42,name:'PRIVATE recording'};
+ for(const id of ['chosen','sibling']){
+  const chosen=id==='chosen';
+  state.songs.push({...clone(state.songs[0]),id,showId:'workshop',title:'Same title',
+   lines:[{t:chosen?'Selected lyric':'PRIVATE lyric',label:'Member',parts:['m']}],
+   ...(chosen?{groupId:'g',deliveryGroupId:'g',memberDeliveryOverride:true}:{groupId:'private',deliveryGroupId:'private'})});
+  state.notes.push({...clone(state.notes[0]),id:'note-'+id,songId:id,showId:'workshop',memo:chosen?'Selected correction':'PRIVATE correction'});
+ }
+ // persist(binding) verifies the destination-ledger fields. Model just that
+ // readback so the test's mock IndexedDB never serializes the large editor.
+ f.c.saveNow=async()=>{
+  if(!f.c.saveDirty)return;
+  const seq=++f.c.saveSeq,txt=JSON.stringify({groups:state.groups,recoveryDelivery:state.recoveryDelivery});
+  f.idb.replace('state:'+(seq%2),{seq,at:1,txt});f.c.saveDirty=false;
+ };
+ const api=f.c.RecoveryDelivery,original=f.remote();
+ assert.equal(api.canPublish('g'),false);
+ assert.equal(await api.reconcilePending(),true,'Background check can verify the existing target independently of private data size');
+ assert.equal(f.patches(),0);assert.equal(f.remote(),original);assert.equal(binding.status,'ready');
+ assert.equal(api.pending('g'),true);
+ assert.equal(await api.push('g',false),'sent');
+ const raw=f.remote(),wire=JSON.parse(raw);
+ assert.deepEqual(wire.shows.map(s=>s.id).sort(),['show','workshop']);
+ assert.deepEqual(wire.songs.map(s=>s.showId).sort(),['show','workshop']);
+ assert.deepEqual(wire.notes.map(n=>[n.showId,n.memo]).sort(),[['show','Correction'],['workshop','Selected correction']]);
+ assert(wire.notes.every(n=>wire.songs[n.songIdx].showId===n.showId));
+ assert.match(raw,/Selected lyric/);assert.doesNotMatch(raw,/PRIVATE|SYNTHETIC_TOKEN|memberDeliveryOverride/);
+ assert.equal(binding.expectedRemoteSha256,sha(raw));assert.equal(binding.status,'ready');
+ assert.equal(api.pending('g'),false);assert.equal(await api.push('g',false),'same');
+ assert.equal(f.patches(),1);assert(f.calls.every(call=>call.url==='https://api.github.com/gists/'+f.packet.targets[0].gistId));
+ assert.equal(state.ghToken,'SYNTHETIC_TOKEN');assert.equal(state.autoPub,true);assert.equal(f.alerts.length,0);
+ assert(history.every((s,i)=>state.songs[i+1]===s&&s.lines[0].t===source));
+ assert.equal(state.rsongs[0].lines[0].t,source);assert.equal(state.recs.saved.dur,42);
+ assert.equal(state.shows.find(s=>s.id==='workshop').nopub,true);
+ assert(state.notes.some(n=>n.memo==='PRIVATE correction'));
+});
+
 test('single-owner recovery sends only explicitly chosen private-show songs, updates the subset and withdraws the last song',async()=>{
  for(const remoteEdited of [false,true]){
   const f=await fixture(),plan=Scope.plan(f.c.S,f.packet);f.c.S=plan.state;

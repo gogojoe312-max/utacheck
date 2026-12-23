@@ -30,6 +30,28 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
     await page.goto(new URL('?openShow=qa-owner-X', origin).href);
     await page.locator('[data-owner-show-waiting]').waitFor();
     await page.waitForFunction(() => normalStartupInitialized && !PrivatePreparationUI.isReceiving() && !saving);
+    // A bound destination must not serialize the rest of a restored editor.
+    // This separate fixture would exceed 100 MiB as JSON; it shares one string.
+    assert.deepEqual(await page.evaluate(() => {
+      const api=RecoveryDeliveryScope, gid='qa-live', gistId='a'.repeat(32), hash='b'.repeat(64);
+      const src='https://gist.githubusercontent.com/qa/'+gistId+'/raw/utacheck.json';
+      const packet={app:'utacheck-existing-delivery',version:2,targets:[{groupName:'QA',gistId,src,
+        sourceSha256:hash,expectedRemoteSha256:'c'.repeat(64),sourceShowIds:['original']}]};
+      const state={groups:[{id:gid,name:'QA',gistId,src},{id:'private',name:'Workshop',nopub:true}],
+        recoveredShowSources:{[hash]:{source:{sha256:hash},focusGroupId:gid}},
+        shows:[{id:'restored',name:'Earlier',groupId:gid,recoveredSourceShowId:'original'},
+          {id:'workshop',name:'Workshop',groupId:'private',nopub:true,deliveryMode:'song'}],
+        songs:[{id:'earlier',showId:'restored',groupId:gid},
+          {id:'chosen',showId:'workshop',groupId:gid,deliveryGroupId:gid,memberDeliveryOverride:true},
+          {id:'private-row',showId:'workshop',groupId:gid,deliveryGroupId:gid}],
+        staffMemos:Array(101).fill('x'.repeat(1024*1024))};
+      const scope=api.boundScope(state,packet,gid);
+      const rows=state.songs.filter(api.nativeSongFilter(state,gid)).map(song=>song.id);
+      state.groups[1].gistId=gistId;
+      let collision;
+      try { api.boundScope(state,packet,gid); } catch (e) { collision=e.recoveryDeliveryCode; }
+      return [scope.groupId,scope.showIds,scope.sourceShowIds,rows,state.shows[1].nopub,collision];
+    }), ['qa-live',['restored','workshop'],['original','workshop'],['earlier','chosen'],true,'destination-collision']);
     const raw = await page.evaluate(async owner => {
       // Test the enrolled owner path without a service worker or network credentials.
       recordingInboxProfileRequired = true;

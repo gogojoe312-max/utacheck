@@ -509,9 +509,9 @@
     if(old===undefined)await idbPut(key,remote.raw);if(await idbGet(key)!==remote.raw)fail('storage');if(!active())fail('cancelled');
   }
   function currentSendScope(gid){
-    const plan=RecoveryDeliveryScope.plan(S,packetForBindings(gid)),target=plan.targets.find(item=>item.groupId===gid);
+    const target=currentBinding(gid);
     if(!target)fail('target');
-    return RecoveryDeliveryScope.extendForOwnedShows(S,target);
+    return RecoveryDeliveryScope.boundScope(S,packetForBindings(gid),gid,target.showIds);
   }
   const preflightBackoff=new WeakMap();
   async function push(gid,force){
@@ -629,7 +629,7 @@
         if(!group||group.gistId!==target.gistId||group.src!==target.src||group.nopub)fail('target');
         // A receipt concerns the bytes already sent. Subsequent local edits must
         // not prevent reading it or allow an unrelated remote revision to count.
-        if(!confirming)RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId));
+        if(!confirming)currentSendScope(target.groupId);
         const remote=await readTarget(target,token,active);
         // Our PATCH body is written with JSON.stringify. Another client can
         // reformat that same JSON while leaving every published field intact.
@@ -661,13 +661,13 @@
         }
         let rebased=false,ownerMerge=null;
         if(!confirming&&includeBlocked&&singleOwner()){
-          const scope=RecoveryDeliveryScope.extendForOwnedShows(S,RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId)).targets[0]);
+          const scope=currentSendScope(target.groupId);
           ownerMerge=mergeOwner(scope,remote.data,payloadFor(S,target.groupId),target,group);
           await preserveRemote(scope,remote,active);rebased=true;
         }
         if(!ownerMerge&&!normalizedReceipt&&remote.digest!==target.pendingDigest&&remote.digest!==target.expectedRemoteSha256){
           if(!includeBlocked||typeof RecoveryDeliveryScope.verifyUnchangedManaged!=='function')fail('source-changed');
-          const scope=RecoveryDeliveryScope.extendForOwnedShows(S,RecoveryDeliveryScope.plan(S,packetForBindings(target.groupId)).targets[0]);
+          const scope=currentSendScope(target.groupId);
           const cached=await idbGet('preserved:delivery-remote:v1:'+target.gistId+':'+target.expectedRemoteSha256);
           let baseline;
           if(typeof cached==='string'&&await backupDigest(cached)===target.expectedRemoteSha256)baseline=JSON.parse(cached);

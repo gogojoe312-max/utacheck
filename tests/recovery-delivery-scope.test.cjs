@@ -934,3 +934,23 @@ test('a native whole-show override extends only its explicit public destination'
  assert.deepEqual(API.extendForOwnedShows(s,target).showIds,[...target.showIds,'OVERRIDE']);
  assert.deepEqual(s.songs.filter(API.nativeSongFilter(s,gid)).map(song=>song.id),['SONG_ONE','SONG_TWO','PUBLIC']);
 });
+
+test('bound destinations keep all routing checks independent of unrelated originals',()=>{
+ const p=packet(),planned=API.plan(state(),p),s=planned.state;
+ const route=()=>API.boundScope(s,p,'GROUP',planned.targets[0].showIds);
+ const expected=API.extendForOwnedShows(s,planned.targets[0]);
+ let touched=false;
+ Object.defineProperty(s,'recs',{get(){touched=true;throw Error('recordings are not routing metadata');}});
+ s.groups[0].lastKey=Array(102).fill('x'.repeat(1024*1024));
+ s.songs[0].lines=Array(2000001).fill(null);
+ assert.deepEqual(route(),expected);
+ assert.equal(touched,false);
+ fails('existing-destination-conflict',()=>API.boundScope(s,p,'KEEP_GROUP'));
+ fails('existing-destination-conflict',()=>API.boundScope(s,p,'GROUP',['LOCAL_ONE','LOCAL_TWO']));
+ s.groups[0].nopub=true;fails('existing-destination-conflict',route);s.groups[0].nopub=false;
+ s.groups[1].gistId=GIST;fails('destination-collision',route);s.groups[1].gistId='';
+ s.groups[0].key='synthetic';fails('encrypted-destination-unsupported',route);s.groups[0].key='';
+ s.songs[0].deliveryGroupId='KEEP_GROUP';fails('song-delivery-conflict',route);delete s.songs[0].deliveryGroupId;
+ Object.defineProperty(s.shows[0],'groupId',{get(){touched=true;return 'GROUP';}});
+ fails('unsafe-data',route);assert.equal(touched,false);
+});
