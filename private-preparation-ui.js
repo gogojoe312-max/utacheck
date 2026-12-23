@@ -5,32 +5,7 @@
  const credentialKey='private-preparation:read-credential:v1';
  let credentialLoaded=false,dedicatedToken=null,connectionBlocked=false,connectionPending=false;
  const sourceToken=()=>dedicatedToken||S.ghToken;
- let relayToken=null;
- const readSource=async options=>{
-  // Once this login has reached the owned relay, avoid repeating a known
-  // repository-permission failure for every operation and refresh.
-  if(root.PreparationRelaySource&&options.token&&relayToken===options.token){
-   const relayed=await root.PreparationRelaySource.read(options);if(relayed.status==='ready')return relayed;
-   relayToken=null;return relayed;
-  }
-  if(typeof S!=='undefined'&&S.recMode&&options.token&&root.PrivatePreparationSource){
-   const own=await root.PrivatePreparationSource.read(options);
-   if(own.status==='ready'||!['HTTP_403','HTTP_404'].includes(own.code))return own;
-   if(root.PreparationRelaySource){
-    const relay=await root.PreparationRelaySource.read(options);
-    if(relay.status==='ready'){relayToken=options.token;return relay;}
-    if(!['HTTP_403','HTTP_404','FETCH_FAILED','SOURCE_UNAVAILABLE'].includes(relay.code))return relay;
-   }
-   if(!root.ProgressPreparationSource)return own;
-   return root.ProgressPreparationSource.read(options);
-  }
-  if(dedicatedToken){const direct=await PrivatePreparationSource.read(options);if(direct.status==='ready'||!root.ProgressPreparationSource)return direct;}
-  const direct=await (root.ProgressPreparationSource||PrivatePreparationSource).read(options);
-  if(direct.status==='ready'||direct.stage==='relay'||!root.PreparationRelaySource||!options.token||['ABORTED','INACTIVE','OWNER_MISMATCH','INVALID_CONFIG'].includes(direct.code))return direct;
-  const relayed=await root.PreparationRelaySource.read(options);
-  if(relayed.status==='ready')relayToken=options.token;
-  return relayed;
- };
+ const readSource=options=>PrivatePreparationSource.read(options);
  const validReadToken=token=>typeof token==='string'&&/^github_pat_[A-Za-z0-9_]{20,300}$/.test(token);
  async function loadCredential(){
   if(credentialLoaded)return;
@@ -87,12 +62,8 @@
   return messages[reason]||'更新を反映できる状態になるのを待っています。';
  }
  function sourceFailureText(){
-  const stage={identity:'GitHubの本人確認',repository:'非公開の保存先の確認',contents:'更新ファイルの確認',blob:'更新ファイル本体の読取',relay:'進行アプリからの受信'}[status.stage];
+  const stage={identity:'GitHubの本人確認',repository:'非公開の保存先の確認',contents:'更新ファイルの確認',blob:'更新ファイル本体の読取'}[status.stage];
   const reasons={
-   PROGRESS_LOCKED:'進行アプリの保存データがロックされています。進行アプリで接続状態を確認してください。',
-   PROGRESS_STORAGE_UNAVAILABLE:'進行アプリの保存内容を読めません。進行アプリと同じブラウザで開いてください。',
-   PROGRESS_UNLINKED:'この端末で進行アプリの接続を確認できません。進行アプリを開いて同期してください。',
-   PROGRESS_MISMATCH:'進行アプリの接続先が準備資料の保存先と一致しません。',
    RELAY_NOT_CONFIGURED:'資料を届けるサーバーの接続設定が未完了です。端末での入れ直しは不要です。',
    SOURCE_UNAVAILABLE:'資料を届けるサーバーが保存先を読み取れていません。現在の記録は保持しています。',
    HTTP_401:'保存済みのGitHub接続を受け付けてもらえませんでした（401）。',
@@ -109,31 +80,31 @@
    INACTIVE:'確認中に端末の状態が変わったため停止しました。'
   };
   const reason=Object.prototype.hasOwnProperty.call(reasons,status.code)?reasons[status.code]:(/^HTTP_5[0-9]{2}$/.test(status.code||'')?'GitHub側でエラーが発生しました。時間をおいて再確認してください。':'受信内容を安全に確認できなかったため停止しました。');
-  return '進行アプリの資料をまだ受信できません。'+(stage?stage+'：':'')+reason+' 現在の記録と接続情報は保持しています。';
+  return '本人用の資料をまだ受信できません。'+(stage?stage+'：':'')+reason+' 現在の記録と接続情報は保持しています。';
  }
  let sourceStamp="";
  function statusText(){
   const label=preparationText();
   if(typeof S==='undefined'||!S.recMode)return label;
-  return (sourceStamp?"配信資料の作成日時 "+sourceStamp+" ｜ ":"")+label.replaceAll('進行アプリの資料','本人用の資料').replaceAll('進行アプリから資料','本人用の資料').replaceAll('進行アプリからの受信','本人用の受信');
+  return (sourceStamp?"配信資料の作成日時 "+sourceStamp+" ｜ ":"")+label;
  }
  function preparationText(){
   if(typeof S!=='undefined'&&S.recMode){
    if(status.code==='HTTP_429'||status.code==='RATE_LIMITED')return '自動受信は一時停止中です。REC資料は直接追加できます。';
    if(status.code==='LOCAL_SAVE_UNCONFIRMED'&&held)return '録音用の登録を保留しました。既存の記録は保持しています。';
-   if(status.kind==='waiting')return '歌詞・歌割・REC日を本人用に保存します。';if(status.code==='PROGRESS_UNLINKED')return '自動受信は未接続です。REC資料は直接追加できます。';
+   if(status.kind==='waiting')return '歌詞・歌割・REC日を本人用に保存します。';
 
   }
-  if(status.kind==='connected')return '進行アプリの読み取り接続を保存しました。更新を自動で確認します。';
+  if(status.kind==='connected')return '本人用の読み取り接続を保存しました。更新を自動で確認します。';
   if(status.kind==='connection-error')return '接続を保存できませんでした。アプリを開き直して確認してください。';
   if(status.kind==='invalid-read-token')return 'GitHubで作成した読み取り専用の fine-grained token を入力してください。';
   const originals=status.originals,originalText=originals?.files?' 元Excel '+originals.files+'件を保存、'+originals.linked+'曲にリンクしました。'+(originals.unmatched?' '+originals.unmatched+'件は一致する曲がなく、原本を保管しています。':''):'';
-  if(status.kind==='applied')return '進行アプリから資料を取り込みました。'+originalText+(status.conflicts?'既存の内容と重なる資料は保留しています。':'');
-  if(status.kind==='current')return (originals?.unmatched?'資料の受信は完了しましたが、曲とリンクできていない元Excelが残っています。':'進行アプリの資料は、この端末に反映済みです。')+originalText;
-  if(status.kind==='checking')return ({waiting:'進行アプリの資料の応答を待っています…',slow:'資料の応答に時間がかかっています。そのまま受信を待っています…',retrying:'通信を自動で再確認しています…',receiving:'進行アプリの資料を受信しています…'})[status.phase]||'進行アプリの資料を確認しています…';
+  if(status.kind==='applied')return '本人用の資料を取り込みました。'+originalText+(status.conflicts?'既存の内容と重なる資料は保留しています。':'');
+  if(status.kind==='current')return (originals?.unmatched?'資料の受信は完了しましたが、曲とリンクできていない元Excelが残っています。':'本人用の資料は、この端末に反映済みです。')+originalText;
+  if(status.kind==='checking')return ({waiting:'本人用の資料の応答を待っています…',slow:'資料の応答に時間がかかっています。そのまま受信を待っています…',retrying:'通信を自動で再確認しています…',receiving:'本人用の資料を受信しています…'})[status.phase]||'本人用の資料を確認しています…';
   if(status.kind==='active-plan')return '進行中の枠が残っているため、予定の反映を待っています。実際には未開始なら、その枠の「その他」から開始状態だけ解除できます。';
   if(status.kind==='deferred')return waitingText(status.reason);
-  if(status.kind==='missing-token')return '本人用の自動受信は未接続です。この端末のGitHub接続を確認する必要があります。';
+  if(status.kind==='missing-token')return '自動受信は未接続です。ファイルから直接追加できます。';
   if(status.kind==='access')return sourceFailureText();
   if(status.kind==='conflict')return '更新を保留しています。現在の記録は保持しています。'+(status.operationTitle?' 対象：'+status.operationTitle+'。':'')+(status.code?' 理由：'+String(status.code).replace(/[^A-Za-z0-9_-]/g,'').slice(0,100)+'。':'');
   if(status.kind==='owner-required')return '安全な編集状態を確認するため、ほかの歌チェックを閉じて、この画面を開き直してください。';
@@ -141,7 +112,7 @@
   if(status.kind==='unsupported')return 'このブラウザでは安全な自動反映を確認できません。現在の記録は保持しています。';
   if(status.kind==='unverified')return '更新内容の保存後確認が必要です。アプリを開き直してください。';
   if(status.kind==='offline')return sourceFailureText();
-  return '進行アプリの資料を、録音・入力をしていないときに自動で確認します。';
+  return '本人用の資料を、録音・入力をしていないときに自動で確認します。';
  }
  // Owner-only reference for a rejected session. Never part of LIVE or the editor ledger.
  // A day packet is a private, read-only source. It never replaces a take,
@@ -336,10 +307,10 @@
  function openConnection(){
   if(document.querySelector('[data-private-preparation-connection]'))return;
   const dialog=document.createElement('dialog');
-  dialog.setAttribute('data-private-preparation-connection','');dialog.setAttribute('aria-label','進行アプリの接続設定');
+  dialog.setAttribute('data-private-preparation-connection','');dialog.setAttribute('aria-label','本人用の接続設定');
   dialog.style.cssText='width:440px;max-width:calc(100vw - 24px);box-sizing:border-box;max-height:90dvh;overflow:auto;background:#1e1f23;color:#eee;border:1px solid #40434b;border-radius:18px;padding:20px;';
   const tokenURL='https://github.com/settings/personal-access-tokens/new?name=utacheck-preparation-read&target_name=gogojoe312-max&contents=read&expires_in=90';
-  dialog.innerHTML='<h3>進行アプリの接続設定</h3><button class="ghost" data-private-preparation-close>閉じる</button>'
+  dialog.innerHTML='<h3>本人用の接続設定</h3><button class="ghost" data-private-preparation-close>閉じる</button>'
    +'<p class="note">読み取り先：gogojoe312-max / shinkou-data</p>'
    +'<p class="note"><a href="'+tokenURL+'" target="_blank" rel="noopener noreferrer">GitHubで読み取り用キーを作る</a></p>'
    +'<p class="note">Repository access は「Only select repositories」で shinkou-data だけを選び、Contents は「Read-only」にしてください。</p>'
@@ -477,7 +448,7 @@
    await loadCredential();const token=sourceToken();
    const active=()=>startupPhase==='ready'&&!document.hidden&&!VIEW()&&!preview&&!previewLoading&&sourceToken()===token&&(!options.isActive||options.isActive());
    if(!active())throw failure('DEFERRED');
-   if(!token&&!root.ProgressPreparationSource)return unavailable('MISSING_TOKEN');
+   if(!token)return unavailable('MISSING_TOKEN');
    // Exports may already own the editor gate or display a result menu. This
    // path only verifies and returns owner-only bytes; it never applies a state
    // operation, saves a receipt, closes a menu, or changes an export selection.
@@ -623,12 +594,12 @@
    if(localSource){
     // Keep the immutable, selected bytes as the source of truth. Never read a
     // remote source or acquire credentials for an explicitly local import.
-    if(operation.type!==(localSource.session?'recording-addition':'recording-song')||await PrivatePreparation.digest(localSource.raw)!==localSource.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
+    if(operation.type!==(localSource.live?'live-addition':localSource.session?'recording-addition':'recording-song')||await PrivatePreparation.digest(localSource.raw)!==localSource.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
     const fresh=await PrivatePreparation.validate(JSON.parse(localSource.raw),config.owner);
     const matched=fresh.operations.find(op=>op.id===operation.id);
     if(!matched||JSON.stringify(matched)!==JSON.stringify(operation))throw failure('PREPARATION_SOURCE_CHANGED');
     if(!active())throw failure('DEFERRED');
-   }else if(root.ProgressPreparationSource||['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2){
+   }else if(['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2){
     const fresh=await readSource({...config,token,isActive:active});
     if(fresh.status!=='ready'){
      const code=fresh.code||'FETCH_FAILED';
@@ -667,7 +638,7 @@
  const resultKey='private-preparation:results:v1';
  let resultDelivery={status:'waiting'};
  async function reportResults(manifest,sourceSha,outcomes={}){
-  if(!root.PreparationResults||!dedicatedToken&&!relayToken&&!root.ProgressPreparationSource?.report)return;
+  if(!root.PreparationResults||dedicatedToken||!S.ghToken)return;
   try{
    const startToken=sourceToken();
    const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken;
@@ -700,10 +671,7 @@
    if(box.digest!==digest){box={clientId:box.clientId,sequence:box.sequence+1,digest,report};await idbPut(resultKey,box);if(JSON.stringify(await idbGet(resultKey))!==JSON.stringify(box))throw failure('RESULT_STORAGE_UNVERIFIED');}
    if(box.confirmed===box.digest){resultDelivery={status:'confirmed',path:'utacheck/results/'+box.clientId+'.json',sequence:box.sequence};return;}
    if(!activeReport())return;
-   const proofToken=startToken,options={report:box.report,isActive:activeReport};
-   // The dedicated credential is read-only. It may prove the owner to the
-   // existing server, but must never perform a repository PUT itself.
-   const response=dedicatedToken||relayToken&&proofToken===relayToken?await root.PreparationResults.relayReport({...options,token:proofToken}):await root.ProgressPreparationSource.report({...options,token:S.ghToken});
+   const response=await root.PreparationResults.write({report:box.report,token:startToken,isActive:activeReport});
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
@@ -749,7 +717,7 @@
   };
   try{
    await loadCredential();token=sourceToken();
-   if(!token&&!root.ProgressPreparationSource){setStatus({kind:'missing-token'});return {status:'missing-token'};}
+   if(!token){setStatus({kind:'missing-token'});return {status:'missing-token'};}
    setStatus({kind:'checking'});
    const source=await readSource({...config,token,isActive:()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&sourceToken()===token,
     onProgress:progress=>{if(startupPhase==='ready'&&!document.hidden&&sourceToken()===token)setStatus({kind:'checking',phase:progress.phase});}});
@@ -894,7 +862,7 @@
    if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);
   }
  }
- async function importFile(file,session=false){
+ async function importFile(file,session=false,live=false){
   if(running)return {status:'busy'};
   if(!ready()){setStatus({kind:'deferred',reason:waitingReason()});return {status:'deferred'};}
   running=true;const token=sourceToken();
@@ -905,7 +873,8 @@
    const manifest=await PrivatePreparation.validate(JSON.parse(raw),config.owner);
    // This entry point is deliberately lyrics-only: old schedules and LIVE
    // operations in an exported manifest must not run as a side effect.
-   const operations=manifest.operations.filter(op=>op.type===(session?'recording-addition':'recording-song'));
+   if(live&&(!manifest.operations.length||!manifest.operations.every(op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true)))throw failure('INVALID_MANIFEST');
+   const operations=manifest.operations.filter(op=>op.type===(live?'live-addition':session?'recording-addition':'recording-song'));
    if(session){
     if(operations.length!==1||manifest.operations.length!==1)throw failure('INVALID_MANIFEST');
     if(S.plan?.slots?.some(x=>x.a0!=null&&x.a1==null))throw failure('ACTIVE_RECORDING');
@@ -916,13 +885,14 @@
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    let candidate=S;const pending=[];
    for(const op of operations){const result=PrivatePreparation.apply(candidate,op,operationAdapters(operations));candidate=result.state;if(result.status!=='already-applied')pending.push(op);}
-   if(!pending.length){if(!session)setStatus({kind:'current'});return {status:'current'};}
-   const titles=session?pending[0].packet.songs.map(x=>x.recSession.label+' '+x.title+' '+x.lines.length+'行').join('、')+' ／ '+pending[0].packet.plan.slots.map(y=>y.name+' '+y.place).join('、')+' の予定も追加':pending.map(op=>op.packet.song.title).join('、');
-   if(!root.confirm('REC曲 '+pending.length+'曲（'+titles+'）をこの端末に追加します。\n既存の曲・録音・予定は保持し、ファイルは送信しません。\n追加しますか？'))return {status:'cancelled'};
+   if(!pending.length){if(live)return {status:'current',operations};if(!session)setStatus({kind:'current'});return {status:'current'};}
+   const titles=live?pending.map(op=>op.packet.show.name+'（'+op.packet.songs.length+'曲）').join('、'):session?pending[0].packet.songs.map(x=>x.recSession.label+' '+x.title+' '+x.lines.length+'行').join('、')+' ／ '+pending[0].packet.plan.slots.map(y=>y.name+' '+y.place).join('、')+' の予定も追加':pending.map(op=>op.packet.song.title).join('、');
+   if(!root.confirm(live?titles+' を本人用に追加しますか？ 既存の公演は保持します。':'REC曲 '+pending.length+'曲（'+titles+'）をこの端末に追加します。\n既存の曲・録音・予定は保持し、ファイルは送信しません。\n追加しますか？'))return {status:'cancelled'};
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
-   const localSource=Object.freeze({raw,session,sha256:await PrivatePreparation.digest(raw)});
+   const localSource=Object.freeze({raw,session,live,sha256:await PrivatePreparation.digest(raw)});
    await establishOwner();if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    let count=0;for(const op of pending)if(await applyOne(op,token,null,localSource))count++;
+   if(live)return {status:"applied",operations};
    // Reveal newly added artists without changing the current song or take.
    U.recArtistFilter='';render();
    setStatus({kind:'applied',count});return {status:'applied',count};
@@ -930,6 +900,22 @@
    setStatus({kind:code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code,reason:code==='DEFERRED'?waitingReason():undefined});return {status:status.kind,code};
   }finally{running=false;}
  }
+ document.addEventListener('click',event=>{
+  if(!event.target.closest?.('[data-act="owner-live-file"]')||VIEW()||preview||previewLoading)return;
+  event.preventDefault();event.stopImmediatePropagation();
+  const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+  input.onchange=async()=>{
+   if(!input.files?.[0])return;
+   const result=await importFile(input.files[0],false,true);
+   if(result.status==='cancelled')return;
+   if(!result.operations){root.alert('公演の追加を完了できませんでした（'+result.status+'）。');return;}
+   const id=ownerLinkedShowId();
+   const selected=result.operations.find(op=>op.packet.show.id===id)||result.operations[0];
+   if(openOwnerLiveShow(selected.packet.show.id)){if(id)clearOwnerShowLink();render(true);}
+   else root.alert('公演を表示できませんでした。設定の公演一覧をご確認ください。');
+  };
+  input.click();
+ },true);
  function chooseFile(){
   if(running)return;
   const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
