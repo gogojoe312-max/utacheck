@@ -265,7 +265,10 @@ async function readableTitles(page,rec){
    await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&U.view==='live'&&!saving&&!saveDirty);
    await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
    await dotPage.reload();
-   await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&S.shows.some(s=>s.id==='qa-stage-anchor'));
+   // A restored selection can be present before startup has finished. Start
+   // the next independent import only after that owner state is settled.
+   await dotPage.waitForFunction(()=>normalStartupInitialized&&startupPhase==='ready'&&!PrivatePreparationUI.isReceiving()
+     &&!saving&&!saveDirty&&S.showId==='qa-local-live'&&S.shows.some(s=>s.id==='qa-stage-anchor'));
    const liveNameResult=await checkLiveNameConversion(dotPage,width,{screenshot});await dotContext.close();contexts.delete(dotContext);
    if(width===390)Object.assign(liveNameResult,await checkLiveOwnerImport({browser,origin,owner:JSON.parse(liveFile).owner,screenshot}));
    const wordContext=engine==='webkit'
