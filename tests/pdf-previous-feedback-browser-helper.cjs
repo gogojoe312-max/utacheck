@@ -17,7 +17,7 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
     await page.waitForFunction(()=>!U.pdfBuilding&&!!U.pdfExport?.blob);
     const rendered=await page.evaluate(async()=>{
       const bytes=new Uint8Array(await U.pdfExport.blob.arrayBuffer());
-      pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';
+      await PrintPDF.prepareReader();pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';
       const doc=await pdfjsLib.getDocument({data:bytes.slice()}).promise;
       const sheet=await doc.getPage(1),viewport=sheet.getViewport({scale:1.5});
       const canvas=document.createElement('canvas');

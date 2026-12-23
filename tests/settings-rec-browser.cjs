@@ -105,6 +105,7 @@ async function readableTitles(page,rec){
    page.on('pageerror',e=>errors.push(e.stack||e.message));
    page.on('dialog',async dialog=>{dialogs.push({type:dialog.type(),message:dialog.message()});if(dialog.type()==='confirm'&&confirmReply){confirmReply=false;await dialog.accept();}else if(dialog.type()==='prompt'&&promptReply!==null){const reply=promptReply;promptReply=null;await dialog.accept(reply);}else await dialog.dismiss();});
    await page.goto(origin);await page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);await page.evaluate(seed);
+   assert(await page.evaluate(()=>!window.pdfjsLib&&!window.html2canvas&&!window.jspdf),'the lyric reader should not initialize PDF libraries');
    const startupTheme=await page.evaluate(()=>{
     const prior={profile:recordingInboxProfileRequired,stale:recordingInboxStale,owner:recordingInboxOwner};
     try{

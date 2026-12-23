@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.114";
+const APP_VER = "16.41.58.115";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -3257,6 +3257,7 @@ const cleanName = (n) => String(n || "").replace(/(\.(pdf|docx|docm|doc|xlsx|xls
 
 /* ---------------- PDF 取り込み ---------------- */
 async function parsePDF(file) {
+  if (typeof pdfjsLib === "undefined") await PrintPDF.prepareReader();
   pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
   const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer(),
     cMapUrl: "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/cmaps/", cMapPacked: true }).promise;
@@ -9019,6 +9020,7 @@ async function savePrintPDF() {
   const previousOption = document.getElementById("pdf-include-previous");
   if (previousOption) previousOption.disabled = true;
   try{
+    await PrintPDF.prepareExport();
     if(U.lookWait)await U.lookWait;
     if(document.fonts?.ready)await document.fonts.ready;
     if(U.view!==view||JSON.stringify(S)!==before)throw new Error("内容が変わりました。PDF画面を開き直してください。");

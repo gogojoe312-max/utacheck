@@ -201,3 +201,16 @@ test('vendored jsPDF produces readable multipage A4 PDF bytes in both orientatio
     assert(c.canvases.every(canvas => canvas.width === 0 && canvas.height === 0));
   }
 });
+
+test('PDF reader and writer load only at point of use, share pending loads and retry errors',async()=>{
+ const nodes=[],ctx=vm.createContext({document:{createElement:()=>({}),head:{appendChild:n=>nodes.push(n)}}});
+ vm.runInContext(source,ctx);
+ assert.equal(nodes.length,0);
+ const failed=ctx.PrintPDF.prepareReader();nodes[0].onerror();await assert.rejects(failed);
+ const loaded=ctx.PrintPDF.prepareReader(),same=ctx.PrintPDF.prepareReader();assert.equal(nodes.length,2);
+ ctx.pdfjsLib={getDocument(){}};nodes[1].onload();await Promise.all([loaded,same]);
+ const writers=ctx.PrintPDF.prepareExport();
+ assert.deepEqual(nodes.map(n=>n.src),['vendor/pdf.min.js','vendor/pdf.min.js','vendor/html2canvas.min.js','vendor/jspdf.umd.min.js']);
+ ctx.html2canvas=()=>{};ctx.jspdf={jsPDF:function(){}};nodes[2].onload();nodes[3].onload();
+ await writers;await ctx.PrintPDF.prepareExport();assert.equal(nodes.length,4);
+});
