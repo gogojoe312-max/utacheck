@@ -39,23 +39,11 @@
    if(oldReport&&oldReport.sequence>=report.sequence){if(JSON.stringify(oldReport)!==JSON.stringify(report))fail('RESULT_SEQUENCE_CONFLICT');return {status:'confirmed',path,sequence:report.sequence};}
    const bytes=new TextEncoder().encode(JSON.stringify(report)),content=btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''));
    if(!await beforeWrite()||!active())fail('INACTIVE');
-   await request(url,'PUT',{message:'Record private REC application result',branch:'main',content,...(old?{sha:old.sha}:{})});
+   await request(url,'PUT',{message:'Record private song check receipt',branch:'main',content,...(old?{sha:old.sha}:{})});
    const verified=decode(await request(url+'?ref=main'));if(JSON.stringify(verified)!==JSON.stringify(report))fail('RESULT_SAVE_UNVERIFIED');
    return {status:'confirmed',path,sequence:report.sequence};
   }catch(e){return {status:'pending',code:e.resultCode||(controller.signal.aborted?'TIMEOUT':'FETCH_FAILED')};}
   finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
  }
- async function relayReport({report,token,fetch:http=root.fetch,isActive=()=>true,signal}={}){
-  const url='https://shinkou-secure.onrender.com/utacheck/results',controller=new AbortController(),abort=()=>controller.abort();signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();const timer=setTimeout(abort,30000),active=()=>!controller.signal.aborted&&isActive()===true;
-  try{
-   validate(report);if(!active()||typeof token!=='string'||!token||token.length>8192||/[\x00-\x20\x7f]/.test(token))fail('INACTIVE');
-   const r=await http(url,{method:'POST',redirect:'error',cache:'no-store',credentials:'omit',signal:controller.signal,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(report)});
-   if(!active()||r.redirected||r.url&&r.url!==url)fail('INACTIVE');const result=await bounded(r,active);
-   if(!r.ok||result.status!=='confirmed')return {status:'pending',code:/^[A-Z][A-Z_0-9]{0,79}$/.test(result.code||'')?result.code:'RESULT_RELAY_UNAVAILABLE'};
-   const path='utacheck/results/'+report.clientId+'.json';if(result.path!==path||result.sequence!==report.sequence)fail('RESULT_SAVE_UNVERIFIED');
-   return {status:'confirmed',path,sequence:report.sequence};
-  }catch(e){return {status:'pending',code:e.resultCode||(controller.signal.aborted?'TIMEOUT':'FETCH_FAILED')};}
-  finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
- }
- const api=Object.freeze({validate,build,write,relayReport});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PreparationResults=api;
+ const api=Object.freeze({validate,build,write});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PreparationResults=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

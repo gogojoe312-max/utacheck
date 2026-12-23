@@ -6,28 +6,11 @@ repository. The public member-delivery path is not a preparation destination.
 
 ## Private source contract
 
-If the device cannot read the private repository or share 進行 browser storage,
-it can use the owned `https://shinkou-secure.onrender.com/utacheck/prepared` relay.
-The same saved 進行 login (when configured), or the existing editor login, is used only for fixed-owner identity verification. The 進行 reader rechecks its connection before and after relay access; its token never enters application state. The relay
-reads via its configured private repository credential, or decrypts a deployed
-AES-GCM bundle using a separate server key. No GitHub credential is embedded in
-the public app or bundle. Each received manifest is validated and rechecked before
-the existing transactional commit. An unavailable relay is reported as a server
-delivery problem; it is not disguised as a successful receipt.
-
-The settings screen displays automatic reception status. The obsolete dot update
-and connection controls are removed. The receiver reuses the connection explicitly
-configured in 進行 in the same browser storage: only IndexedDB `shinkou`, store
-`kv`, record `state`, and its `settings.sync` fields. The enabled connection must
-match `gogojoe312-max/shinkou-data`, `data.json`, and branch `main`. It uses the
-credential transiently; it is never copied into 歌チェック state or backups.
-Missing databases are not created. Locked, disabled or mismatched connections
-are reported, and changed connections invalidate an in-flight read.
-
-A previously saved device-local read credential continues to work. If that read
-fails, the receiver can try the configured 進行 connection. When 進行 has no saved
-connection, the existing editor token remains a compatibility fallback. The
-application cannot create tokens or expand permissions. It reads the authenticated identity,
+The owner editor reads its own dedicated device credential or existing editor
+login directly at GitHub. It never opens another app's database, contacts a
+relay, or requires any other app to be loaded. Access is limited to the
+authenticated owner and verified private repository. No public fallback.
+The existing application cannot create tokens or expand permissions. It reads the authenticated identity,
 verifies the configured repository is private and owned by that identity, then
 reads the fixed `utacheck/prepared.json` path. Large files use the exact verified
 blob SHA in the same repository. Redirects and alternate/public URLs are rejected.
@@ -95,7 +78,7 @@ Supported types:
 
 Original workbooks use one rechecked private source snapshot per reception batch,
 with a validated immutable packet hash for every file. This avoids repeatedly
-transferring all workbooks and exceeding the relay's request limit. Each file
+transferring all workbooks and exceeding the request limit. Each file
 gets an exact match and verified immutable blob save while the editor remains
 interactive, yielding between workbooks. Any concurrent edit cancels the staged
 batch. One short exclusive state backup and receipt transaction commits all
@@ -197,23 +180,11 @@ whole-state backup missing preparation receipts cannot silently replace them.
 ## Verification boundary
 
 A published app and saved queue do not prove a particular phone has received
-anything. The phone must have suitable existing private-repository access (or
-the configured, unlocked 進行 connection in the same browser storage), be
+anything. The phone must have suitable existing private-repository read access, be
 online and reach a safe editor state. The settings status distinguishes applied,
 unconnected, deferred, conflicting and unverified outcomes. No new permissions
 are silently acquired to hide that boundary.
 
-
-## Slow relay responses
-
-A relay read permits up to 90 seconds for response headers (including service
-startup), then 30 seconds without another body chunk. One read has a 180-second
-overall bound and at most two GET attempts to the same authenticated endpoint.
-A transient network/server error or deadline triggers one automatic retry;
-authentication, configuration, identity, format and size errors are not retried.
-Waiting, slow-response, retry and receiving phases update only the existing
-settings status; they do not lock or redraw lyrics. Source validation and the
-existing editor/transaction gates still precede any application of data.
 
 ## dot: versioned REC updates (16.41.58.75)
 
@@ -285,8 +256,7 @@ result marks the old entry `REC_UPDATE_SUPERSEDED` only after the replacement
 receipt and current session head are durably saved. The receiver excludes that
 old operation from future pending checks but never deletes it or fabricates its
 receipt. A missing head with existing update receipts is held as inconsistent
-state. A dedicated read-only source login proves ownership to the existing
-result relay only; the client never uses it for a repository PUT. Bootstrap is allowed only on revision 1; it does not
+state. The dedicated read-only source credential is never used to write a result. Bootstrap is allowed only on revision 1; it does not
 replace personal edits or bypass predecessor verification.
 
 Offline authoring and dot's operating procedure are documented in
@@ -303,23 +273,12 @@ field paths. It sends no lyrics, notes, recordings, original bytes or credential
 in the result body. Results use the fixed **private** path
 `shinkou-data/utacheck/results/device-<32 lowercase hex>.json`.
 
-Use the saved 進行 credential only transiently. Direct Contents write verifies
-GitHub owner and repository privacy, performs optimistic SHA writes and rereads
-the exact report. A scope-limited login can use owner-authenticated
-`POST https://shinkou-secure.onrender.com/utacheck/results`; the existing server
-must already have a private repository writer (`PREPARATION_GITHUB_TOKEN` is
-the dedicated fixed-repository setting; existing `GITHUB_TOKEN` is only a
-compatibility fallback and is never changed by this update). Neither an editor Gist credential
-nor a workspace token is silently installed as a server secret. A read-only login,
-unconfigured writer, offline/network/storage conflict, or failed reread leaves
-results **pending**, retained for retry on normal refresh/resume. Do not treat a
-pending result as acknowledgement. Server route accepts only the fixed Pages
-origin and owner, strict metadata schema and monotonic per-device sequence.
-
-A receipt means that operation was saved on that client, not that another phone
-received it. dot must also compare `source.sha` to the prepared blob it published,
-the specific operation hash, the latest session revision and local override paths.
-A later held operation does not make an earlier successful head current. Unchanged
-reports are deduplicated; their observation timestamp is not a continuous heartbeat.
-The app must be open, owner-writable, online and outside guarded input/recording
-operations; suspended iOS apps cannot execute polling.
+Reports use the existing editor login directly and only after verifying
+the owner and repository. A missing writer or a rejected write is unconfirmed.
+No permission is granted automatically. Only a matching authenticated reread of
+the report confirms the write. LIVE_SAVED verifies the saved show and rows.
+LIVE_RENDERED additionally requires a visible lyric in the selected show
+and a rendered assignment column when the song has assigned lines.
+An IPHONE_ prefix identifies an iPhone user agent, not a specific person.
+A report may retain a previously verified display for the same saved operation
+and application version. Closed or suspended apps cannot send new reports.

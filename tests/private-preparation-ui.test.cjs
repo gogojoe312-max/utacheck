@@ -557,3 +557,16 @@ test('a scroll during REC fetch stages all six references before write admission
  assert.equal(result.status,'deferred');assert.deepEqual(clone(f.run('S')),before);
  for(const id of ['future-op','second-op','another-song4'])assert.ok(JSON.stringify(f.idb.snapshot()).includes(id),JSON.stringify(result));
 });
+
+for(const modified of [false,true])test('first owner refresh tolerates only line-key movement during native unpack, content changed='+modified,async()=>{
+ const f=await setup({owner:false,hold:false});
+ f.run("S.songs[0]={...S.songs[0],take:1}");
+ serviceWorkerFixture(f,[true,true]);
+ f.c.initializeRecordingInboxOwner=async()=>{
+  f.run("recordingInboxOwner={canWrite:true};recordingInboxStale=false;const first=S.songs[0],lyrics=first.lines;delete first.lines;first.lines=lyrics");
+  if(modified)f.run("S.songs[0].title='Edited while acquiring the lock'");
+ };
+ const result=await f.c.PrivatePreparationUI.receive(true);
+ if(modified){assert.equal(result.code,'LOCAL_SAVE_UNCONFIRMED');assert.equal(f.run("S.songs[0].title"),'Edited while acquiring the lock');assert(!f.run("S.privatePreparations?.['schedule-example']"))}
+ else assert.equal(result.status,'applied',JSON.stringify(result));
+});

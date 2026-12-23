@@ -254,6 +254,16 @@ async function readableTitles(page,rec){
    await dotPage.reload();
    await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
    assert(await dotPage.evaluate(()=>S.showId==='qa-auto-live'&&S.shows.filter(x=>x.id==='qa-auto-live'&&x.nopub).length===1));
+   // A new private group must be reachable from settings without changing a folder or importing again.
+   await dotPage.evaluate(()=>{U.view='setup';U.menu=null;U.sheet=null;U.showFilter='';render(true)});
+   const recent=dotPage.locator('[data-owner-recent-live] [data-act="owner-recent-open"]');
+   await recent.filter({hasText:'合成公演'}).first().waitFor();
+   assert.equal(await recent.evaluateAll(rows=>rows.filter(r=>['qa-local-live','qa-auto-live'].includes(r.dataset.id)).length),2);
+   await dotPage.locator('[data-owner-recent-live] [data-id="qa-local-live"]').click();
+   await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&U.view==='live'&&!saving&&!saveDirty);
+   await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
+   await dotPage.reload();
+   await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&S.shows.some(s=>s.id==='qa-stage-anchor'));
    const liveNameResult=await checkLiveNameConversion(dotPage,width,{screenshot});await dotContext.close();contexts.delete(dotContext);
    const wordContext=engine==='webkit'
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-word-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})

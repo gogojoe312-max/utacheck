@@ -64,8 +64,6 @@
  function sourceFailureText(){
   const stage={identity:'GitHubの本人確認',repository:'非公開の保存先の確認',contents:'更新ファイルの確認',blob:'更新ファイル本体の読取'}[status.stage];
   const reasons={
-   RELAY_NOT_CONFIGURED:'資料を届けるサーバーの接続設定が未完了です。端末での入れ直しは不要です。',
-   SOURCE_UNAVAILABLE:'資料を届けるサーバーが保存先を読み取れていません。現在の記録は保持しています。',
    HTTP_401:'保存済みのGitHub接続を受け付けてもらえませんでした（401）。',
    HTTP_403:'GitHubに拒否されました（403）。アクセスの条件または一時的な制限を確認できません。',
    HTTP_404:'対象が見つからないか、この接続からは読み取れません（404）。',
@@ -104,7 +102,7 @@
   if(status.kind==='checking')return ({waiting:'本人用の資料の応答を待っています…',slow:'資料の応答に時間がかかっています。そのまま受信を待っています…',retrying:'通信を自動で再確認しています…',receiving:'本人用の資料を受信しています…'})[status.phase]||'本人用の資料を確認しています…';
   if(status.kind==='active-plan')return '進行中の枠が残っているため、予定の反映を待っています。実際には未開始なら、その枠の「その他」から開始状態だけ解除できます。';
   if(status.kind==='deferred')return waitingText(status.reason);
-  if(status.kind==='missing-token')return '自動受信は未接続です。ファイルから直接追加できます。';
+  if(status.kind==='missing-token')return '本人用の自動受信は未接続です。保存済みの公演は引き続き開けます。';
   if(status.kind==='access')return sourceFailureText();
   if(status.kind==='conflict')return '更新を保留しています。現在の記録は保持しています。'+(status.operationTitle?' 対象：'+status.operationTitle+'。':'')+(status.code?' 理由：'+String(status.code).replace(/[^A-Za-z0-9_-]/g,'').slice(0,100)+'。':'');
   if(status.kind==='owner-required')return '安全な編集状態を確認するため、ほかの歌チェックを閉じて、この画面を開き直してください。';
@@ -271,7 +269,9 @@
   }catch(_){}
  }
  function setStatus(value){
-  status=value;document.querySelectorAll?.('[data-private-preparation-status]').forEach(el=>el.textContent=statusText());
+  status=value;
+  document.querySelectorAll?.('[data-owner-access]').forEach(el=>{el.hidden=!needsAccess()});
+  document.querySelectorAll?.('[data-private-preparation-status]').forEach(el=>el.textContent=statusText());
  }
  document.addEventListener('click',e=>{
   if(!e.target.closest?.('[data-rec-local-add]')||!S.recMode||!recordingInboxCanWrite())return;
@@ -283,6 +283,8 @@
    else if(r.status!=='cancelled')root.alert(r.status==='current'?'登録済みです。':'追加できませんでした。録音・編集状況と受信欄をご確認ください。');};
   input.click();
  });
+ function needsAccess(){return status.kind==='missing-token'||status.kind==='access'&&['HTTP_401','HTTP_403','HTTP_404'].includes(status.code)}
+ function accessHTML(){return '<button class="chip sm" data-owner-access data-act="private-preparation-setup" '+(needsAccess()?'':'hidden')+'>本人用の受信設定</button>'}
  function settingsHTML(){
   if(S.recMode&&recordingInboxCanWrite())Promise.resolve().then(()=>{
    const panel=document.querySelector?.('[data-settings-panel="rec-materials"]');
@@ -394,16 +396,19 @@
   try{
    localStorage.setItem(recordingInboxWriterKey,'1');marked=true;recordingInboxProfileRequired=true;
    if(!await singleEditorClient())throw failure('MULTIPLE_WINDOWS');
-   await initializeRecordingInboxOwner();
+   await initializeRecordingInboxOwner({raw:durableBefore,state:original,revision:stateRevision});
    if(!recordingInboxOwner?.canWrite)throw failure('OWNER_REQUIRED');
-   if(await loadRaw()!==durableBefore||JSON.stringify(S)!==original)throw failure('LOCAL_SAVE_UNCONFIRMED');
+   // The locked reload moves each song's lines to the end of the object.
+   // Compare the exact packed storage form so only key placement is ignored.
+   if(await loadRaw()!==durableBefore||JSON.stringify(packState(S))!==packed)throw failure('LOCAL_SAVE_UNCONFIRMED');
+   const locked=JSON.stringify(S);
    if(durableBefore!==packed){
     // Boot may add defaults to an older state. Persist them only after acquiring
     // the exclusive writer and verifying a recoverable pre-edit checkpoint.
     if(!await automaticBackupBeforeEdit('private-preparation-owner'))throw failure('LOCAL_SAVE_UNCONFIRMED');
-    if(!ready()||JSON.stringify(S)!==original)throw failure('DEFERRED');
+    if(!ready()||JSON.stringify(S)!==locked)throw failure('DEFERRED');
     save();await saveNow();
-    if(saveErr||JSON.stringify(S)!==original||await loadRaw()!==packed)throw failure('LOCAL_SAVE_UNCONFIRMED');
+    if(saveErr||JSON.stringify(S)!==locked||await loadRaw()!==packed)throw failure('LOCAL_SAVE_UNCONFIRMED');
    }
    return true;
   }catch(error){
@@ -649,18 +654,29 @@
   if(S.recMode||U.view!=='live'||S.showId!==show.id||U.menu||U.sheet||U.picker||U.overview||typeof song!=='function')return 'LIVE_SAVED';
   const selected=song(),item=songs.find(x=>x.id===selected?.id);
   if(!item||JSON.stringify(selected.lines)!==JSON.stringify(item.lines))return 'LIVE_SAVED';
-  const visible=Array.from(document.querySelectorAll('[data-lyric-line] .txt')).some(el=>{
+  const rows=Array.from(document.querySelectorAll('[data-lyric-line] .txt'));
+  const needsLabels=item.lines.some(l=>!l.gap&&!l.cut&&l.t?.trim()&&(l.label?.trim()||l.parts?.length));
+  if(needsLabels&&!rows.some(el=>{
+   const label=el.closest('[data-lyric-line]').querySelector('.lbl');
+   return label?.textContent.trim()&&label.getClientRects().length&&getComputedStyle(label).visibility==='visible';
+  }))return 'LIVE_SAVED';
+  const visible=rows.some(el=>{
    const idx=Number(el.closest('[data-lyric-line]').dataset.lyricLine);
    const line=item.lines[idx],rect=el.getBoundingClientRect();
-   return line?.t?.trim()&&el.textContent.trim()===line.t.trim()&&rect.height>0&&rect.width>0&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth&&getComputedStyle(el).visibility==='visible';
+   const top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+   const hit=bottom>top&&document.elementFromPoint(rect.left+rect.width/2,(top+bottom)/2);
+   return hit&&el.contains(hit)&&line?.t?.trim()&&el.textContent.trim()===line.t.trim()&&rect.height>0&&rect.width>0&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth&&getComputedStyle(el).visibility==='visible';
   });
   return visible?'LIVE_RENDERED':'LIVE_SAVED';
  }
  async function reportResults(manifest,sourceSha,outcomes={}){
-  if(!root.PreparationResults||dedicatedToken||!S.ghToken)return;
+  if(!root.PreparationResults||!S.ghToken)return;
+  // Separate the existing editor result credential from a device's read-only credential.
+  // Always verify the account and private repository in PreparationResults.write.
+  const writer=S.ghToken;
   try{
    const startToken=sourceToken();
-   const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken;
+   const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken&&S.ghToken===writer;
    if(!activeReport())return;
    const savedRaw=await loadRaw();if(!activeReport())return;
    const state=JSON.parse(savedRaw);
@@ -696,12 +712,18 @@
      }else if(readable&&songs.every(x=>refs.has(x.id))&&!outcomes[op.id])result.code='REC_REFERENCE_ONLY';
     }
    }
+   if(liveOps.length&&!displayBusy){
+    // Retain only result metadata plus standalone LIVE rows. The REC comparison
+    // depends on its own packets, so request a fresh report on the next full read.
+    const brief=manifest.operations.map(op=>liveOps.includes(op)?op:{id:op.id,type:op.type,sha256:op.sha256,packet:{supersedes:op.packet?.supersedes}});
+    lastLiveSource={manifest:{...manifest,operations:brief},sha:sourceSha,token:startToken};
+   }
    const identity={...report};delete identity.sequence;delete identity.observedAt;
    const digest=await PrivatePreparation.digest(identity);
    if(box.digest!==digest){box={clientId:box.clientId,sequence:box.sequence+1,digest,report};await idbPut(resultKey,box);if(JSON.stringify(await idbGet(resultKey))!==JSON.stringify(box))throw failure('RESULT_STORAGE_UNVERIFIED');}
    if(box.confirmed===box.digest){resultDelivery={status:'confirmed',path:'utacheck/results/'+box.clientId+'.json',sequence:box.sequence};return;}
    if(!activeReport())return;
-   const response=await root.PreparationResults.write({report:box.report,token:startToken,isActive:activeReport});
+   const response=await root.PreparationResults.write({report:box.report,token:writer,isActive:activeReport});
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
@@ -720,7 +742,7 @@
   if(Date.now()<retryAt)return {status:'throttled'};
   if(connectionPending)return {status:'busy'};
   if(force){manualPending=true;keepCurrentShow();}
-  if(running)return {status:'busy'};
+  if(running||displayBusy)return {status:'busy'};
   const reason=waitingReason();
   // A blocked editor must never suppress a verified, read-only refresh.
   const referenceOnly=!!reason&&['saving','editor','menu','editing','interaction','schedule','reading'].includes(reason)
@@ -753,7 +775,7 @@
     onProgress:progress=>{if(startupPhase==='ready'&&!document.hidden&&sourceToken()===token)setStatus({kind:'checking',phase:progress.phase});}});
    if(source.status!=='ready'){
     if(['HTTP_429','RATE_LIMITED'].includes(source.code)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
-    const code=source.code,stage=['identity','repository','contents','blob','relay'].includes(source.stage)?source.stage:undefined;setStatus({kind:code==='MISSING_TOKEN'?'missing-token':['OWNER_MISMATCH','REPOSITORY_NOT_PRIVATE','REPOSITORY_MISMATCH','HTTP_401','HTTP_403','HTTP_404'].includes(code)?'access':code==='UNSUPPORTED'?'unsupported':'offline',code,stage});
+    const code=source.code,stage=['identity','repository','contents','blob'].includes(source.stage)?source.stage:undefined;setStatus({kind:code==='MISSING_TOKEN'?'missing-token':['OWNER_MISMATCH','REPOSITORY_NOT_PRIVATE','REPOSITORY_MISMATCH','HTTP_401','HTTP_403','HTTP_404'].includes(code)?'access':code==='UNSUPPORTED'?'unsupported':'offline',code,stage});
     return {status:status.kind,code};
    }
    const manifest=await PrivatePreparation.validate(source.manifest,config.owner);
@@ -762,6 +784,7 @@
    if(source.recMarks&&ownerREC()&&sourceToken()===token&&typeof lyricCues!=='undefined')void lyricCues.accept(source.recMarks,manifest);
    sourceStamp=manifest.createdAt?new Date(Date.parse(manifest.createdAt)+32400000).toISOString().slice(0,16).replace('T',' ')+' JST':'';
    reportSource={manifest,sha:source.sourceSha};
+   lastLiveSource=null;
    if(startupPhase==='ready'&&!document.hidden&&ownerREC()&&sourceToken()===token&&!REC&&!recordingStartPending&&!recordingFinalizePending){
     const today=new Date(Date.now()+32400000).toISOString().slice(0,10);
     const upcoming=manifest.operations.filter(op=>op.type==='recording-addition'&&op.packet.group?.nopub&&
@@ -785,6 +808,34 @@
    }
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
    const activeSlots=(S.plan?.slots||[]).filter(x=>x.a0!=null&&x.a1==null),activePlan=activeSlots.length>0;
+   // Commit owner-only additions before spending time checking unrelated originals.
+   // Use the normal writer gate and durable transaction, including on resumed reads.
+   const standalone=op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true;
+   const requested=typeof ownerLinkedShowId==='function'?ownerLinkedShowId():'';
+   const fast=manifest.operations.filter(op=>standalone(op)&&!S.privatePreparations?.[op.id]);
+   const early=new Set();
+   if(fast.length&&!S.recMode){
+    fast.sort((a,b)=>Number(b.packet.show.id===requested)-Number(a.packet.show.id===requested));
+    await establishOwner();
+    for(const op of fast){
+     currentOperation=op;
+     try{PrivatePreparation.apply(S,op,operationAdapters(manifest.operations))}
+     catch(e){if(e.preparationCode==='OPERATION_ID_REUSED')throw e;continue}
+     if(await applyOne(op,token,source.sourceSha,null,manifest.operations)){
+      early.add(op.id);addedLiveShows.push(op.packet.show.id);
+      if(requested===op.packet.show.id&&ownerLinkedShowId()===requested&&ready()&&openOwnerLiveShow(requested)){
+       clearOwnerShowLink();keepCurrentShow();render(true);await saveNow();
+      }
+     }
+    }
+    if(early.size){
+     if(openAddedShow())await saveNow();
+     if(typeof refreshOwnerRecentLive==='function')refreshOwnerRecentLive();
+     setStatus({kind:'applied',count:early.size,sourceSha:source.sourceSha});
+     await reportResults(manifest,source.sourceSha);
+    }
+    currentOperation=null;
+   }
    const unapplied=[];
    for(const op of manifest.operations){
     if(PrivatePreparation.superseded(S,op,manifest.operations))continue;
@@ -809,17 +860,16 @@
    const blocked=unapplied.filter(op=>dated(op)&&!eligible.includes(op)&&dateKey(op)>=today);
    if(blocked.length)await holdConflict(blocked[0],token,'進行中の録音予定を保持しています。');
    const pending=[...eligible.filter(dated).sort((a,b)=>rank(a)-rank(b)),...eligible.filter(op=>!dated(op))];
-   const requested=typeof ownerLinkedShowId==='function'?ownerLinkedShowId():'';
-   const standalone=op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true;
    if(requested&&pending.some(op=>standalone(op)&&op.packet.show.id===requested)){
     const rankLive=op=>standalone(op)?(op.packet.show.id===requested?0:1):2;
     pending.sort((a,b)=>rankLive(a)-rankLive(b));
    }
    const receivedAt=Date.now();
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
+   if(!pending.length&&early.size)return {status:'applied',count:early.size,conflicts:0};
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
    await establishOwner();if(sourceToken()!==token)throw failure('DEFERRED');
-   let count=0,conflicts=0,addedRecording=false,firstConflict=null;const outcomes={};
+   let count=early.size,conflicts=0,addedRecording=false,firstConflict=null;const outcomes={};
    let checkedREC=false;
    for(const operation of pending.filter(op=>op.type!=='original-excel')){
     // Check each independent addition against the current device. An older
@@ -885,7 +935,7 @@
    if(['HTTP_429','RATE_LIMITED'].includes(error.sourceCode)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
    setStatus({kind:code==='PREPARATION_SOURCE_RECHECK_FAILED'?'offline':code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code:error.sourceCode||code,stage:error.sourceStage,reason,operationTitle:currentOperation?.packet?.songs?.[0]?.title||currentOperation?.packet?.song?.title||currentOperation?.id});
    if(code==='DEFERRED')queueResume(reason);
-   if(reportSource&&sourceToken()===token&&ownerREC()&&code!=='SAVE_UNVERIFIED'){
+   if(reportSource&&sourceToken()===token&&(ownerREC()||addedLiveShows.length)&&code!=='SAVE_UNVERIFIED'){
     const reason=/^[A-Z][A-Z_0-9]{0,79}$/.test(code)?code:'REC_SAVE_PENDING';
     await reportResults(reportSource.manifest,reportSource.sha,currentOperation?{[currentOperation.id]:{status:'held',code:reason}}:{});
 
@@ -895,6 +945,7 @@
    referenceBatch=[];running=false;
    if(resumePending&&!waitingReason()&&status.reason)queueResume('');
    if(ownerREC())showHeld();
+   if(addedLiveShows.length&&typeof refreshOwnerRecentLive==='function')refreshOwnerRecentLive();
    if(changedLiveDelivery && typeof schedulePush==='function')schedulePush();
    openAddedShow();
    if(['current','applied','conflict'].includes(status.kind))keepCurrentShow();
@@ -987,6 +1038,20 @@
   };
   void tryConnect(0);
  },true);
+ // Screen changes after reception should not have to wait for another full download.
+ let lastLiveSource=null,reportTimer=null,displayBusy=false;
+ function queueDisplay(){
+  if(!lastLiveSource||document.hidden||typeof S==='undefined'||S.recMode)return;
+  clearTimeout(reportTimer);
+  reportTimer=setTimeout(async()=>{
+   const src=lastLiveSource;
+   if(!src||running||displayBusy||!ready()||src.token!==sourceToken()||U.view!=='live'||!src.manifest.operations.some(op=>op.packet?.show?.id===S.showId))return;
+   displayBusy=true;
+   try{await reportResults(src.manifest,src.sha)}finally{displayBusy=false}
+  },950)
+ }
+ document.addEventListener('click',queueDisplay,true);
+ document.addEventListener('visibilitychange',queueDisplay);
  function start(){if(started)return;started=true;setInterval(()=>{void receive();},10000);setTimeout(()=>{void receive();},1200);navigator.serviceWorker?.addEventListener?.('controllerchange',()=>{lastAttempt=0;void receive();});window.addEventListener('online',()=>{lastAttempt=0;void receive();});document.addEventListener('visibilitychange',()=>{if(!document.hidden){lastAttempt=0;void receive();}});}
- root.PrivatePreparationUI=Object.freeze({settingsHTML,receive,readOriginalExcelPackets,importFile,connectReadCredential,start,isReceiving:()=>running,isApplying:()=>applying,getStatus:()=>({...status}),getResultStatus:()=>({...resultDelivery})});start();
+ root.PrivatePreparationUI=Object.freeze({settingsHTML,accessHTML,receive,readOriginalExcelPackets,importFile,connectReadCredential,start,isReceiving:()=>running,isApplying:()=>applying,getStatus:()=>({...status}),getResultStatus:()=>({...resultDelivery})});start();
 })(globalThis);
