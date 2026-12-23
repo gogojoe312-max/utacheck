@@ -18,7 +18,7 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
         blocks:{},lines:[{t:'以前からある合成の歌詞',parts:roster.slice()}]};
       so.sig = songSig(so); S.songs.push(so);
     }
-    Object.assign(S,{viewer:false,recMode:false,showId:'qa-name-anchor',groupId});
+    Object.assign(S,{ghToken:'qa-direct',viewer:false,recMode:false,showId:'qa-name-anchor',groupId});
     Object.assign(U,{view:'setup',showFilter:groupId,songIdx:0,sheet:null,menu:null,picker:false,overview:false});
     recordingInboxProfileRequired=true; recordingInboxOwner={canWrite:true};
     recordingInboxIntegration=setupRecordingInboxIntegration(); startupRecoveryNetworkHold=true;
@@ -64,8 +64,8 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
       window.__qaReleaseShow=release;
       const report=async ({report})=>({status:'confirmed',sequence:report.sequence});
       const source={read:async()=>({status:'ready',sourceSha,manifest:await available || manifest}),report};
-      window.PrivatePreparationSource=window.ProgressPreparationSource=window.PreparationRelaySource=source;
-      window.PreparationResults={...window.PreparationResults,relayReport:report};
+      S.ghToken='qa-direct';window.PrivatePreparationSource=source;
+      window.PreparationResults={...window.PreparationResults,write:report};
       recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};
       recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;
     },{once:true});

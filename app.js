@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.111";
+const APP_VER = "16.41.58.112";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1964,9 +1964,8 @@ function openLatestOwnerLaunchShow(addedIds) {
   if (latest && latest.id !== S.showId && addedIds.includes(latest.id) && openOwnerLiveShow(latest.id)) render();
 }
 function linkedOwnerShowWaitingHTML() {
-  const status = typeof PrivatePreparationUI === "undefined" ? "" : PrivatePreparationUI.settingsHTML();
-  return '<div class="hd"><b>公演を開く</b></div><div class="scroll pad" data-owner-show-waiting><p>この公演は、まだこの端末に表示できません。受信すると自動で開きます。</p>'+status+
-    '<button class="primary" data-act="owner-show-retry">受信を確認</button><button class="ghost" data-act="owner-show-cancel">戻る</button></div>';
+  return '<div class="hd"><b>公演を開く</b></div><div class="scroll pad" data-owner-show-waiting><p>この端末にはまだ公演がありません。公演ファイルから歌割りを直接追加できます。</p><button class="primary" data-act="owner-live-file">公演ファイルを追加</button>'+
+    '<button class="ghost" data-act="owner-show-cancel">戻る</button></div>';
 }
 
 function selectShow(id) {
@@ -11695,7 +11694,7 @@ function viewSetup() {
         style="${U.showFilter === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
     </div>` : ""}
     <section data-performance-selector>
-    <h4 class="head">公演</h4>
+    <h4 class="head">公演    ${VIEW() ? "" : '<button class="chip sm" data-act="owner-live-file">ファイルから追加</button>'}</h4>
     <p class="note">フォルダを開いて公演を選択 · ⣿をドラッグして並べ替え · フォルダ内は新しい日付順</p>
     <div class="organize-create"><button class="primary" data-act="newshow">＋ 公演を追加</button><button class="chip" data-act="newfolder">＋ フォルダ</button></div>
     ${U.showFilter !== "__archive__" ? `<div class="performance-folder-order"><span class="note">フォルダ：${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? "手動順" : "新しい日付順"}</span>${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? '<button class="chip sm" data-act="folder-sort">新しい日付順に戻す</button>' : ""}</div>` : ""}
@@ -13293,7 +13292,7 @@ document.addEventListener("click", async (e) => {
     case "editshow": U.menu = {kind:"organize",mode:"show",id}; renderSheet(); break;
     case "org-close": document.activeElement?.blur(); U.menu = null; renderSheet(); break;
     case "owner-show-cancel": clearOwnerShowLink(); render(); break;
-    case "owner-show-retry": if (ownerLinkedShowId() && typeof PrivatePreparationUI !== "undefined") void PrivatePreparationUI.receive(true); break;
+
     case "useshow": selectShow(id); U.view = "live"; render(); break;
     case "copyshow": { U.menu = null; dupShow(id); renderSheet(); break; }
     // つまんで重ねる以外にも、ボタンでフォルダに入れられるようにする

@@ -95,9 +95,9 @@ async function checkLiveShowPreparation(page, width, {screenshot}) {
       manifest:{app:'utacheck-private-preparation',version:1,owner,revision:'qa-existing-stage',
         createdAt:'2031-03-01T00:00:00Z',operations}})};
     window.PrivatePreparationSource = source;
-    window.ProgressPreparationSource = source;
-    window.PreparationRelaySource = source;
-    window.PreparationResults = {...window.PreparationResults,relayReport:report};
+    S.ghToken="qa-direct";
+
+    window.PreparationResults = {...window.PreparationResults,write:report};
   }, [operation, ...workbookOperations]);
   const receive = async () => {
     for (let attempt = 0; attempt < 10; attempt++) {

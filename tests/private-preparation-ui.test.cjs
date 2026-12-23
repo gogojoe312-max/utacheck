@@ -366,14 +366,14 @@ test('interaction after an access failure does not bypass network retry cooldown
 });
 
 const READ_TOKEN='github_pat_'+'q'.repeat(40),AUTH_KEY='private-preparation:read-credential:v1';
-test('progress connection can deliver without a separate token and the obsolete update controls are absent',async()=>{
+test('legacy progress connection is never consulted',async()=>{
  const f=await setup({token:''});let calls=0;
  f.c.ProgressPreparationSource={read:async()=>{calls++;return {status:'ready',manifest:f.manifest,sourceSha:'a'.repeat(40)};}};
  const result=await f.c.PrivatePreparationUI.receive(true);
- assert.equal(result.status,'applied');assert.equal(f.run('S.plan.slots[0].min'),75);assert.equal(calls,2);
+ assert.equal(result.status,'missing-token');assert.equal(calls,0);
  const html=f.c.PrivatePreparationUI.settingsHTML();
  assert.doesNotMatch(html,/dot|<button|private-preparation-setup|private-preparation-check/);
- assert.match(html,/進行アプリ/);assert.equal(f.run('S.ghToken'),'');
+ assert.doesNotMatch(html,/進行アプリ/);assert.equal(f.run('S.ghToken'),'');
 });
 test('an older conflicting addition does not prevent an unrelated next scheduled session',async()=>{
  const f=await setup();
@@ -448,21 +448,22 @@ test('closing connection form during source validation leaves saved credentials 
  const db=f.idb.snapshot();assert.equal((await f.c.PrivatePreparationUI.connectReadCredential(READ_TOKEN,()=>open)).status,'deferred');assert.deepEqual(f.idb.snapshot(),db);
 });
 
-test('repository 404 with no shared progress storage uses the owner relay and rechecks it before saving',async()=>{
+test('repository 404 never sends owner credentials to an old relay',async()=>{
  const f=await setup({source:async()=>({status:'unavailable',code:'HTTP_404',stage:'repository'})});
  const before=clone(f.run('S'));let localReads=0,relayReads=0;
  f.c.ProgressPreparationSource={read:async()=>{localReads++;return {status:'unavailable',code:'HTTP_404',stage:'repository'};}};
- f.c.PreparationRelaySource={read:async options=>{relayReads++;assert.equal(options.token,before.ghToken);return {status:'ready',manifest:f.manifest,sourceSha:'a'.repeat(40),sourcePath:'utacheck/prepared.json'};}};
- const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.status,'applied');assert.equal(localReads,1);assert.equal(relayReads,2);
- assert.equal(f.run('S.plan.slots[0].min'),75);assert.deepEqual(clone(f.run('S.notes')),before.notes);assert.deepEqual(clone(f.run('S.recs')),before.recs);
- assert.equal((await f.c.PrivatePreparationUI.receive(true)).status,'current');assert.equal(localReads,1);assert.equal(relayReads,3);
- assert.equal(f.run('S.ghToken'),before.ghToken);
+ f.c.PreparationRelaySource={read:async()=>{relayReads++;throw Error('unexpected relay');}};
+ const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.code,'HTTP_404');assert.equal(localReads,0);assert.equal(relayReads,0);
+ assert.deepEqual(clone(f.run('S.notes')),before.notes);assert.deepEqual(clone(f.run('S.recs')),before.recs);
+
+
+
 });
 test('unconfigured relay exposes the actual delivery blocker without changing state',async()=>{
  const f=await setup({source:async()=>({status:'unavailable',code:'HTTP_404',stage:'repository'})}),before=f.run('JSON.stringify(S)');
  f.c.PreparationRelaySource={read:async()=>({status:'unavailable',code:'RELAY_NOT_CONFIGURED',stage:'relay'})};
- const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.code,'RELAY_NOT_CONFIGURED');assert.equal(f.run('JSON.stringify(S)'),before);
- assert(f.c.PrivatePreparationUI.settingsHTML().includes('サーバーの接続設定が未完了'));assert(!f.c.PrivatePreparationUI.settingsHTML().includes('404'));
+ const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.code,'HTTP_404');assert.equal(f.run('JSON.stringify(S)'),before);
+ assert(f.c.PrivatePreparationUI.settingsHTML().includes('404'));
 });
 test('source owner mismatch and cancellation never fall back to the relay',async()=>{
  for(const code of ['OWNER_MISMATCH','INACTIVE','ABORTED']){
@@ -514,16 +515,16 @@ test('relay waiting, slow and receiving phases remain visible on settings until 
  f.c.ProgressPreparationSource={read:async options=>{if(options.onProgress)for(const [phase,text] of [['waiting','応答を待'],['slow','時間がかか'],['retrying','自動で再確認'],['receiving','受信しています']]){options.onProgress?.({phase});assert(f.c.PrivatePreparationUI.settingsHTML().includes(text));assert.equal(f.run('JSON.stringify(S)'),before);}return {status:'ready',manifest:f.manifest,sourceSha:'a'.repeat(40)};}};
  const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.status,'applied');assert.equal(f.run('S.plan.slots[0].min'),75);assert(f.c.PrivatePreparationUI.settingsHTML().includes('取り込みました'));
 });
-test('an exhausted progress relay never repeats the same timeout with an unrelated Gist credential',async()=>{
+test('legacy progress timeout cannot affect the direct private source',async()=>{
  const f=await setup(),before=f.run('JSON.stringify(S)');let reads=0;
  f.c.ProgressPreparationSource={read:async()=>({status:'unavailable',code:'TIMEOUT',stage:'relay'})};f.c.PreparationRelaySource={read:async()=>{reads++;throw Error('wrong fallback');}};
- const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.code,'TIMEOUT');assert.equal(reads,0);assert.equal(f.run('JSON.stringify(S)'),before);
+ const result=await f.c.PrivatePreparationUI.receive(true);assert.equal(result.status,'applied');assert.equal(reads,0);
 });
-test('a dedicated read-only source login proves ownership to the result relay without attempting a client repository write',async()=>{
+test('dedicated read-only credentials never write results or contact the former relay',async()=>{
  const f=await setup({token:''}),R=require('../preparation-results.js');let relayed=0;
  f.idb.replace(AUTH_KEY,{version:1,owner:'gogojoe312-max',repo:'shinkou-data',token:READ_TOKEN});
  f.c.PreparationResults={...R,write:async()=>{throw Error('Read-only source credential must never PUT');},relayReport:async options=>{relayed++;assert.equal(options.token,READ_TOKEN);assert.equal(options.isActive(),true);assert.equal(options.report.operations[0].status,'applied');return {status:'confirmed',path:'utacheck/results/'+options.report.clientId+'.json',sequence:options.report.sequence};}};
- assert.equal((await f.c.PrivatePreparationUI.receive(true)).status,'applied');assert.equal(relayed,1);assert.equal(f.c.PrivatePreparationUI.getResultStatus().status,'confirmed');assert.equal(f.run('S.ghToken'),'');assert(!f.run('JSON.stringify(backupState())').includes(READ_TOKEN));
+ assert.equal((await f.c.PrivatePreparationUI.receive(true)).status,'applied');assert.equal(relayed,0);
 });
 test('conflicting owner REC keeps dated lyrics separate',async()=>{
  const f=await setup();f.run("S.recMode=true");
