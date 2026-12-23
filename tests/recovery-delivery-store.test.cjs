@@ -392,3 +392,18 @@ test('owner REC can retain a large existing editor, without expanding remote rec
  const g=fixture({nextStateRaw:raw});
  rejected(await API.commit({...g.options,localRecordingEdit:true,allowMissingHold:true,remoteCopies:[{gistId:gistA,raw:'{}'}]}),'candidate-invalid');
 });
+
+test('owner private LIVE appends keep legacy slots while unrelated recovery remains bounded',async()=>{
+ const old={txt:JSON.stringify(state())};
+ const f=fixture({slots:[old,{seq:5,txt:JSON.stringify(state({v:2}))}]});
+ const opts={localPrivateLiveEdit:true,allowMissingHold:true,remoteCopies:[]};
+ const result=await API.commit({...f.options,...opts});
+ assert.equal(result.status,'committed');assert.equal(result.seq,6);
+ assert.deepEqual(f.idb.record(API.PREFIX+'slots:'+sha(f.options.expectedSlotsRaw))[0],old);
+ for(const slots of [[old,{txt:'{}'}],[{...old,seq:-1},undefined],[{...old,seq:null},undefined]]){
+   const g=fixture({slots});const before=g.idb.snapshot();
+   assert.equal((await API.commit({...g.options,...opts})).status,'rejected');assert.deepEqual(g.idb.snapshot(),before);
+ }
+ const bad=fixture({nextStateRaw:JSON.stringify({old:'x'.repeat(21*1024*1024)})});
+ rejected(await API.commit({...bad.options,...opts,remoteCopies:[{gistId:gistA,raw:'{}'}]}),'candidate-invalid');
+});

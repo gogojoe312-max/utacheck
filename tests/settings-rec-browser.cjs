@@ -11,6 +11,7 @@ const {checkPassiveAudio}=require('./passive-audio-browser-helper.cjs');
 const {checkRecordingPreparation}=require('./recording-preparation-browser-helper.cjs');
 const {checkLiveShowPreparation}=require('./live-show-preparation-browser-helper.cjs');
 const {checkOwnerShowLink}=require('./owner-show-link-browser-helper.cjs');
+const {checkLiveOwnerImport}=require('./live-owner-import-browser.cjs');
 const {checkLiveNameConversion}=require('./live-name-conversion-browser-helper.cjs');
 const {checkProgressPreparation}=require('./progress-preparation-browser-helper.cjs');
 const {checkAbsence}=require('./absence-view-browser-helper.cjs');
@@ -266,6 +267,7 @@ async function readableTitles(page,rec){
    await dotPage.reload();
    await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&S.shows.some(s=>s.id==='qa-stage-anchor'));
    const liveNameResult=await checkLiveNameConversion(dotPage,width,{screenshot});await dotContext.close();contexts.delete(dotContext);
+   if(width===390)Object.assign(liveNameResult,await checkLiveOwnerImport({browser,origin,owner:JSON.parse(liveFile).owner,screenshot}));
    const wordContext=engine==='webkit'
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-word-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});

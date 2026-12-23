@@ -44,13 +44,17 @@
     if(own(hold,'candidateDigest')&&(typeof hold.candidateDigest!=='string'||!/^[a-f0-9]{64}$/.test(hold.candidateDigest)))fail('hold-invalid');
     return hold;
   }
-  function checkedSequence(slots){
+  function checkedSequence(slots,localLive){
+    // Startup treats a missing legacy generation as zero. Keep both raw slots
+    // unchanged in the checkpoint, and never resolve competing generations.
+    if(localLive&&slots.every(object)&&(slots[0].seq??0)===(slots[1].seq??0)&&slots[0].txt!==slots[1].txt)fail('storage-changed');
     let seq=0;
     for(const value of slots){
       if(value===undefined)continue;
-      if(!object(value)||!Number.isSafeInteger(value.seq)||value.seq<0||typeof value.txt!=='string'
+      const generation=localLive&&value?.seq===undefined?0:value?.seq;
+      if(!object(value)||!Number.isSafeInteger(generation)||generation<0||typeof value.txt!=='string'
         ||(own(value,'at')&&(!Number.isSafeInteger(value.at)||value.at<0)))fail('storage-read');
-      seq=Math.max(seq,value.seq);
+      seq=Math.max(seq,generation);
     }
     if(!Number.isSafeInteger(seq+1))fail('candidate-invalid');
     return seq+1;
@@ -77,9 +81,10 @@
       if(typeof expectedSlotsRaw!=='string'||(typeof expectedHoldRaw!=='string'&&!(allowMissingHold&&expectedHoldRaw===undefined))
         ||(expectedLegacyRaw!==undefined&&expectedLegacyRaw!==null&&typeof expectedLegacyRaw!=='string')
         ||!Array.isArray(options.remoteCopies))fail('candidate-invalid');
-      // Local owner REC edits use the editor limit. Remote recovery stays bounded separately.
+      // Local owner REC and private LIVE edits use the editor limit. Remote recovery stays bounded separately.
       const localREC=options.localRecordingEdit===true&&allowMissingHold&&options.remoteCopies.length===0;
-      checkedObject(nextStateRaw,'candidate-invalid',true,localREC?MAX_EDITOR_BYTES:MAX_BYTES);
+      const localLive=options.localPrivateLiveEdit===true&&allowMissingHold&&options.remoteCopies.length===0;
+      checkedObject(nextStateRaw,'candidate-invalid',true,localREC||localLive?MAX_EDITOR_BYTES:MAX_BYTES);
       checkedObject(originalStateRaw,'candidate-invalid',false,MAX_EDITOR_BYTES);
       if(expectedHoldRaw!==undefined)checkedHold(expectedHoldRaw);
       const remoteCopies=options.remoteCopies.map(value=>{
@@ -105,7 +110,7 @@
       if(getLegacy()!==legacy||json(before.slice(0,2))!==expectedSlotsRaw||json(before[2])!==expectedHoldRaw)fail('storage-changed');
       if(before[2]===undefined){if(!allowMissingHold)fail('hold-invalid');}
       else checkedHold(json(before[2]));
-      seq=checkedSequence(before.slice(0,2));slot=seq%2;
+      seq=checkedSequence(before.slice(0,2),localLive);slot=seq%2;
       const envelope={seq,at:Date.now(),txt:nextStateRaw};
       const envelopeRaw=json(envelope),after=before.slice(0,2);after[slot]=envelope;
       const afterRaw=json(after),immutable=[],addresses=new Map();

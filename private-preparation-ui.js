@@ -577,6 +577,23 @@
  function needsLiveDeliveryRepair(operation){
   return operation.type==='live-addition' && PrivatePreparation.repairLiveShowDelivery(S,operation,{groupDisplayName:typeof groupDisplayName==='function'?groupDisplayName:undefined})!==S;
  }
+ const privateLive=op=>op?.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true;
+ // A native append may contain old notes or lyrics without modern cloud
+ // fields. Check the existing prefix by identity, then validate the entire
+ // persisted shape and strictly check every incoming item.
+ function validateLiveAppend(current,next,packed){
+  validateStartupState(packed);
+  const added={};
+  for(const k of ['shows','songs','groups','members']){
+   const old=current[k]||[];
+   if(next[k].length<old.length||old.some((v,i)=>next[k][i]!==v))throw failure('ADDITION_CONFLICT');
+   added[k]=next[k].slice(old.length);
+  }
+  for(const k of Object.keys(current)){
+   if(!(k in added)&&k!=='privatePreparations'&&current[k]!==next[k])throw failure('ADDITION_CONFLICT');
+  }
+  recoveryValidateCloudState(added);
+ }
  async function applyOne(operation,token,sourceSha,localSource,operations=[],preparedLiveSongs){
   if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
   const receipt=S.privatePreparations?.[operation.id];
@@ -593,7 +610,11 @@
    const original=JSON.stringify(S),revision=stateRevision,view=JSON.stringify(U);
    const selectedSongId=!S.recMode && typeof song==='function' ? song()?.id : null;
    const active=()=>startupPhase==='ready'&&recordingInboxCanWrite()&&recordingInboxOwner?.canWrite&&!document.hidden&&sourceToken()===token&&stateRevision===revision&&JSON.stringify(S)===original&&JSON.stringify(U)===view&&!REC&&!recordingStartPending&&!recordingFinalizePending&&!pitchStartPending&&!saving&&!syncing&&!manualSync&&!backupInFlight&&!publishInFlight&&!U.busy&&!U.importing&&!U.sheet&&!U.menu&&!U.showRecovery;
-   const next=PrivatePreparation.apply(S,operation,operationAdapters(operations,preparedLiveSongs)).state;
+   const edits=localSource?.live?localSource.pending:[operation];
+   const personal=edits.length>0&&edits.every(privateLive);
+   if(localSource?.live&&!personal)throw failure('INVALID_OPERATION');
+   let next=S;
+   for(const edit of edits)next=PrivatePreparation.apply(next,edit,operationAdapters(operations,preparedLiveSongs)).state;
    const slots=await Promise.all([idbGet('state:0'),idbGet('state:1')]),hold=await idbGet('recovery:network-hold:v1'),legacy=localStorage.getItem(KEY);
    if(!active())throw failure('DEFERRED');
    if(localSource){
@@ -601,8 +622,10 @@
     // remote source or acquire credentials for an explicitly local import.
     if(operation.type!==(localSource.live?'live-addition':localSource.session?'recording-addition':'recording-song')||await PrivatePreparation.digest(localSource.raw)!==localSource.sha256)throw failure('PREPARATION_SOURCE_CHANGED');
     const fresh=await PrivatePreparation.validate(JSON.parse(localSource.raw),config.owner);
-    const matched=fresh.operations.find(op=>op.id===operation.id);
-    if(!matched||JSON.stringify(matched)!==JSON.stringify(operation))throw failure('PREPARATION_SOURCE_CHANGED');
+    for(const edit of edits){
+     const matched=fresh.operations.find(op=>op.id===edit.id);
+     if(!matched||JSON.stringify(matched)!==JSON.stringify(edit))throw failure('PREPARATION_SOURCE_CHANGED');
+    }
     if(!active())throw failure('DEFERRED');
    }else if(['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2){
     const fresh=await readSource({...config,token,isActive:active});
@@ -623,14 +646,20 @@
     }
     if(!active())throw failure('DEFERRED');
    }
-   const nextRaw=JSON.stringify(packState(next));recoveryValidateCloudState(JSON.parse(nextRaw));
+   const nextRaw=JSON.stringify(packState(next));
+   if(personal)validateLiveAppend(S,next,JSON.parse(nextRaw));
+   else recoveryValidateCloudState(JSON.parse(nextRaw));
    const stored=await RecoveryDeliveryStore.commit({database:()=>DB,hash:backupDigest,isActive:active,readLegacy:()=>localStorage.getItem(KEY),expectedLegacyRaw:legacy,
-    expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[],localRecordingEdit:operation.type==='recording-addition'||operation.type==='recording-update'});
+    expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[],localPrivateLiveEdit:personal,localRecordingEdit:operation.type==='recording-addition'||operation.type==='recording-update'});
    committed=stored.committed===true;
    if(stored.status!=='committed'||!active()){
     if(!committed&&active()&&stored.reason!=='cancelled'&&stored.reason!=='storage-changed'&&operation.type==='recording-addition'){
      const why={'candidate-invalid':(new TextEncoder().encode(nextRaw).length>100*1024*1024?'更新後のデータが100 MiBを超えています。':'保存データの検証で停止しました。'),'storage-read':'保存領域の読込エラー。','preservation-failed':'既存記録の保全に失敗しました。','immutable-conflict':'保全記録が一致しません。','hold-invalid':'保護設定を確認してください。'}[stored.reason]||'保存確認エラー。';
      await keepHeld(operation,token,why);
+    }
+    if(!committed&&personal&&stored.reason!=='cancelled'){
+     const detail={'candidate-invalid':'LIVE_STATE_LIMIT','storage-changed':'LIVE_STORAGE_CHANGED','storage-read':'LIVE_STORAGE_READ','preservation-failed':'LIVE_BACKUP_FAILED','hold-invalid':'LIVE_HOLD','immutable-conflict':'LIVE_BACKUP_CHANGED'}[stored.reason];
+     throw failure(detail||'LOCAL_SAVE_UNCONFIRMED');
     }
     throw failure(committed?'SAVE_UNVERIFIED':stored.reason==='cancelled'&&stateRevision===revision&&JSON.stringify(S)===original?'DEFERRED':'LOCAL_SAVE_UNCONFIRMED');
    }
@@ -810,7 +839,7 @@
    const activeSlots=(S.plan?.slots||[]).filter(x=>x.a0!=null&&x.a1==null),activePlan=activeSlots.length>0;
    // Commit owner-only additions before spending time checking unrelated originals.
    // Use the normal writer gate and durable transaction, including on resumed reads.
-   const standalone=op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true;
+   const standalone=privateLive;
    const requested=typeof ownerLinkedShowId==='function'?ownerLinkedShowId():'';
    const fast=manifest.operations.filter(op=>standalone(op)&&!S.privatePreparations?.[op.id]);
    const early=new Set();
@@ -952,7 +981,37 @@
    if(typeof ownerLinkedShowId==='function'&&ownerLinkedShowId()&&document.querySelector('[data-owner-show-waiting]'))render(true);
   }
  }
+ // A failed write must not prevent reading the verified file the owner just
+ // selected. This dialog never edits state, writes a receipt or publishes data.
+ function previewLiveFile(ops,code){
+  if(VIEW()||preview||previewLoading||/^#[ge]=/.test(location.hash))return;
+  const reason=({LIVE_STATE_LIMIT:'保存可能なサイズまたは形式を超えました。',LIVE_STORAGE_CHANGED:'保存中に別の変更がありました。',LIVE_STORAGE_READ:'保存先を読み取れませんでした。',LIVE_BACKUP_FAILED:'元の記録を退避できませんでした。',LIVE_BACKUP_CHANGED:'退避した記録と一致しません。',LIVE_HOLD:'復旧処理が保留中です。',MULTIPLE_WINDOWS:'別の画面で開いています。',DEFERRED:'ほかの処理が進行中です。',LIVE_NOT_OPEN:'公演を直接開けませんでした。'})[code]||'端末への保存を確認できませんでした。';
+  const d=document.createElement('dialog');d.dataset.liveFilePreview='';
+  d.style.cssText='margin:auto;inset:0;width:min(96vw,700px);height:90dvh;box-sizing:border-box;padding:14px;border:1px solid #495567;border-radius:16px;background:#15171d;color:#fff;overflow:hidden';
+  d.innerHTML='<div style="display:flex;flex-direction:column;height:100%;gap:8px"><div style="display:flex;align-items:center;gap:10px"><b style="flex:1">歌割を表示中</b><button class="chip" data-live-preview-close>閉じる</button></div><small></small><select aria-label="公演" data-live-preview-show></select><select aria-label="曲" data-live-preview-song></select><div data-live-preview-lines style="flex:1;overflow:auto;overscroll-behavior:contain;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6"></div></div>';
+  d.querySelector('small').textContent=reason+' 選んだファイルを閲覧しています。';
+  const [show,song]=d.querySelectorAll('select'),lines=d.querySelector('[data-live-preview-lines]');
+  for(const el of [show,song])el.style.cssText='width:100%;min-height:44px;font-size:16px;background:#30343e;color:white;border-radius:10px;padding:6px';
+  for(const {packet} of ops)show.add(new Option(packet.show.name));
+  function draw(){
+   const p=ops[show.selectedIndex].packet,people=new Map(p.members.map(m=>[m.id,m.name]));
+   lines.replaceChildren();
+   for(const line of p.songs[song.selectedIndex].lines){
+    const row=document.createElement('div'),who=document.createElement('div');
+    row.style.cssText='padding:8px 0;border-bottom:1px solid #323742';
+    who.style.cssText='font-size:14px;font-weight:bold;color:#a6ccff';
+    who.textContent=line.label||line.parts.map(id=>people.get(id)).filter(Boolean).join('・');
+    if(line.cut)row.style.textDecoration='line-through';
+    row.append(who,document.createTextNode(line.t));lines.append(row);
+   }
+   lines.scrollTop=0;
+  }
+  show.onchange=()=>{song.replaceChildren();ops[show.selectedIndex].packet.songs.forEach((s,i)=>song.add(new Option((i+1)+'　'+s.title)));draw();};
+  song.onchange=draw;d.querySelector('button').onclick=()=>d.close();
+  d.onclose=()=>d.remove();document.body.append(d);d.showModal();show.onchange();
+ }
  async function importFile(file,session=false,live=false){
+  let confirmedLive;
   if(running)return {status:'busy'};
   if(!ready()){setStatus({kind:'deferred',reason:waitingReason()});return {status:'deferred'};}
   running=true;const token=sourceToken();
@@ -978,16 +1037,18 @@
    if(!pending.length){if(live)return {status:'current',operations};if(!session)setStatus({kind:'current'});return {status:'current'};}
    const titles=live?pending.map(op=>op.packet.show.name+'（'+op.packet.songs.length+'曲）').join('、'):session?pending[0].packet.songs.map(x=>x.recSession.label+' '+x.title+' '+x.lines.length+'行').join('、')+' ／ '+pending[0].packet.plan.slots.map(y=>y.name+' '+y.place).join('、')+' の予定も追加':pending.map(op=>op.packet.song.title).join('、');
    if(!root.confirm(live?titles+' を本人用に追加しますか？ 既存の公演は保持します。':'REC曲 '+pending.length+'曲（'+titles+'）をこの端末に追加します。\n既存の曲・録音・予定は保持し、ファイルは送信しません。\n追加しますか？'))return {status:'cancelled'};
+   if(live)confirmedLive=operations;
    if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
-   const localSource=Object.freeze({raw,session,live,sha256:await PrivatePreparation.digest(raw)});
+   const localSource=Object.freeze({raw,session,live,pending,sha256:await PrivatePreparation.digest(raw)});
    await establishOwner();if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
+   // One selected file is one transaction, including the backup and reread.
+   if(live){await applyOne(pending[0],token,null,localSource);return {status:"applied",operations};}
    let count=0;for(const op of pending)if(await applyOne(op,token,null,localSource))count++;
-   if(live)return {status:"applied",operations};
    // Reveal newly added artists without changing the current song or take.
    U.recArtistFilter='';render();
    setStatus({kind:'applied',count});return {status:'applied',count};
   }catch(error){const code=error.preparationCode||error.code||'PREPARATION_CONFLICT';
-   setStatus({kind:code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code,reason:code==='DEFERRED'?waitingReason():undefined});return {status:status.kind,code};
+   setStatus({kind:code==='CREDENTIAL_UNREADABLE'?'connection-error':code==='DEFERRED'?'deferred':code==='MULTIPLE_WINDOWS'?'multiple-windows':code==='OWNER_REQUIRED'?'owner-required':code==='UNSUPPORTED'?'unsupported':code==='SAVE_UNVERIFIED'?'unverified':'conflict',code,reason:code==='DEFERRED'?waitingReason():undefined});return {status:status.kind,code,confirmedLive};
   }finally{running=false;}
  }
  document.addEventListener('click',event=>{
@@ -998,11 +1059,14 @@
    if(!input.files?.[0])return;
    const result=await importFile(input.files[0],false,true);
    if(result.status==='cancelled')return;
-   if(!result.operations){root.alert('公演の追加を完了できませんでした（'+result.status+'）。');return;}
+   if(!result.operations){
+    if(result.confirmedLive){previewLiveFile(result.confirmedLive,result.code);return;}
+    root.alert(({busy:'ほかの資料を受信中です。',deferred:'保存中または編集中です。',conflict:'このファイルの内容か、同じ公演の登録に相違があります。'})[result.status]||statusText());return;
+   }
    const id=ownerLinkedShowId();
    const selected=result.operations.find(op=>op.packet.show.id===id)||result.operations[0];
    if(openOwnerLiveShow(selected.packet.show.id)){if(id)clearOwnerShowLink();render(true);}
-   else root.alert('公演を表示できませんでした。設定の公演一覧をご確認ください。');
+   else previewLiveFile(result.operations,'LIVE_NOT_OPEN');
   };
   input.click();
  },true);
