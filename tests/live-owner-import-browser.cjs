@@ -36,7 +36,7 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
       recordingInboxOwner = {canWrite:true};
       recordingInboxIntegration = setupRecordingInboxIntegration();
       startupRecoveryNetworkHold = true;
-      S.groups.push({id:'qa-earlier-group',name:'合成旧組',nopub:true});
+      S.groups.push({id:'qa-earlier-group',name:'冬ハロ99 合成旧組',nopub:true});
       S.shows.push({id:'qa-earlier',groupId:'qa-earlier-group',name:'合成旧公演',nopub:true,ts:1});
       S.songs.push({id:'qa-earlier-song',showId:'qa-earlier',groupId:'qa-earlier-group',
         title:'合成旧曲',take:1,roster:[],lines:[{t:'従来の歌詞'}]});
@@ -51,32 +51,43 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
         return {status:'held',reason:'storage-read'};
       }};
       const operations = [];
-      for (const key of ['X','Y']) {
+      for (const key of ['X','Y','Z']) {
         const id = 'qa-owner-' + key, member = id+'-member';
         const packet = {app:'utacheck-live-addition',version:1,
-          group:{id:id+'-group',name:'合成組'+key,nopub:true},
+          group:{id:id+'-group',name:key==='Z'?'ハロコン':'冬ハロ99 合成組'+key,nopub:true},
           show:{id,name:'合成公演'+key},members:[{id:member,name:'合成'+key}],
-          songs:Array.from({length:27}, (_,i) => ({
+          songs:Array.from({length:key==='Z'?1:27}, (_,i) => ({
             id:id+'-song-'+i,title:'合成曲'+key+(i+1),roster:[member],
             lines:[{t:'合成歌詞'+key+(i+1),label:'合成'+key,parts:[member]}]
           }))};
         operations.push({type:'live-addition',id:id+'-op',packet,sha256:await PrivatePreparation.digest(packet)});
       }
-      return JSON.stringify({app:'utacheck-private-preparation',version:1,owner,
-        revision:'qa-owner-import',createdAt:new Date().toISOString(),operations});
+      const file = (revision,ops) => JSON.stringify({app:'utacheck-private-preparation',version:1,owner,
+        revision,createdAt:new Date().toISOString(),operations:ops});
+      return {pair:file('qa-owner-import',operations.slice(0,2)),later:file('qa-later-import',operations.slice(2))};
     }, owner);
-    async function choose() {
+    async function choose(file=raw.pair) {
       const picker = page.waitForEvent('filechooser');
       await page.locator('[data-act="owner-live-file"]').first().click();
-      await (await picker).setFiles({name:'synthetic.json',mimeType:'application/json',buffer:Buffer.from(raw)});
+      await (await picker).setFiles({name:'synthetic.json',mimeType:'application/json',buffer:Buffer.from(file)});
     }
     await choose();
     const preview = page.locator('dialog[data-live-file-preview]');
     await preview.waitFor({state:'visible'});
     assert.equal(await page.evaluate(() => window.qaFailedWrite), true);
+    await page.evaluate(() => {
+      window.qaBeforeEdit = automaticBackupBeforeEdit;
+      window.qaPreviewWrites = 0;
+      automaticBackupBeforeEdit = async () => { window.qaPreviewWrites++; return false; };
+    });
     await preview.locator('select[data-live-preview-show]').selectOption({index:1});
     await preview.locator('select[data-live-preview-song]').selectOption({index:26});
     assert.match(await preview.locator('[data-live-preview-lines]').innerText(), /合成歌詞Y27/);
+    assert.equal(await page.evaluate(() => {
+      automaticBackupBeforeEdit = window.qaBeforeEdit;
+      delete window.qaBeforeEdit;
+      return window.qaPreviewWrites;
+    }), 0, 'Browsing a read-only preview must never require an edit checkpoint');
     await screenshot(page, 390, 'owner-file-preview');
     await preview.locator('[data-live-preview-close]').click();
     await preview.waitFor({state:'hidden'});
@@ -118,8 +129,59 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
               s.lines[0].t==='合成歌詞'+key+(i+1) && s.lines[0].parts[0]===id+'-member');
         });
     }), 'Legacy data and both private sets of songs and assignments survived native reload');
+    // A subsequent file keeps an independent private group and roster. The
+    // unverified older group with a similar name must keep its own button.
+    const settings = page.locator('[data-settings-panel="live-materials"]');
+    async function checkArtist(panel, action, keys) {
+      const buttons = panel.locator('[data-act="showfilter"]');
+      const concert = buttons.filter({hasText:/^ハロコン$/});
+      assert.equal(await concert.count(),1);
+      assert.equal(await buttons.filter({hasText:/冬ハロ99 合成組/}).count(),0);
+      assert.equal(await buttons.filter({hasText:'冬ハロ99 合成旧組'}).count(),1);
+      await concert.click();
+      const rows = panel.locator('[data-act="'+action+'"]');
+      assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(n=>n.dataset.id).sort()),keys.map(k=>'qa-owner-'+k));
+      for (const row of await rows.all()) assert(await row.isVisible());
+    }
+    await page.locator('[data-act="go-setup"]').click();
+    await settings.waitFor();
+    await checkArtist(settings,'useshow',['X','Y']);
+    await page.evaluate(() => {
+      recordingInboxProfileRequired = true;
+      recordingInboxOwner = {canWrite:true};
+      recordingInboxIntegration = setupRecordingInboxIntegration();
+      startupRecoveryNetworkHold = true;
+    });
+    await page.waitForFunction(() => !saving && !saveDirty && Date.now()>=scrollingUntil);
+    await choose(raw.later);
+    await page.waitForFunction(() => S.showId==='qa-owner-Z' && !saving && !saveDirty);
+    await page.locator('[data-act="go-setup"]').click();
+    await settings.waitFor();
+    await checkArtist(settings,'useshow',['X','Y','Z']);
+    await screenshot(page,390,'owner-concert-settings');
+    await settings.locator('[data-act="useshow"][data-id="qa-owner-X"]').click();
+    await page.locator('[data-act="songpicker"]').click();
+    await page.locator('[data-act="picker"]').first().click();
+    const picker = page.locator('.sheet').filter({has:page.locator('[data-act="showfilter"]')});
+    await picker.waitFor();
+    await checkArtist(picker,'jumpshow',['X','Y','Z']);
+    await screenshot(page,390,'owner-concert-picker');
+    await picker.locator('[data-act="jumpshow"][data-id="qa-owner-Y"]').click();
+    await page.waitForFunction(() => S.showId==='qa-owner-Y' && !saving && !saveDirty);
+    await page.reload();
+    await page.waitForFunction(() => normalStartupInitialized);
+    assert(await page.evaluate(() => S.showId==='qa-owner-Y' && S.groupId==='qa-owner-Y-group'
+      && showsFor().length===3 && S.notes.some(n=>n.id==='qa-earlier-note' && n.memo==='従来の指摘')
+      && ['X','Y','Z'].every(key => {
+        const id='qa-owner-'+key, gid=id+'-group', member=id+'-member';
+        return S.groups.some(g=>g.id===gid && g.nopub && g.name===(key==='Z'?'ハロコン':'冬ハロ99 合成組'+key))
+          && S.shows.some(s=>s.id===id && s.groupId===gid && s.nopub)
+          && S.members.some(m=>m.id===member && m.name==='合成'+key)
+          && S.songs.some(s=>s.showId===id && s.groupId===gid && s.lines[0].parts[0]===member)
+          && S.privatePreparations[id+'-op'].showId===id;
+      })), 'The artist filter preserves the chosen show and independent private groups on reload');
     assert.deepEqual(errors, []);
-    return {largeOwnerLiveReload:true,ownerFilePreview:true};
+    return {largeOwnerLiveReload:true,ownerFilePreview:true,ownerConcertFilter:true};
   } finally {
     await context.close();
   }

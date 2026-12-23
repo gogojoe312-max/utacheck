@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.116";
+const APP_VER = "16.41.58.117";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1737,6 +1737,37 @@ function liveGroups() {
     return rank(a) - rank(b);
   });
 }
+// Only private v1 additions have a showId on their verified LIVE receipt.
+// This family is for owner navigation only. Keep the original group per show
+// for rosters, imports, delivery, and the device's saved selection.
+function ownerConcertGroupIds() {
+  const ids = new Set();
+  if (VIEW() || !S.privatePreparations) return ids;
+  const received = new Set(Object.values(S.privatePreparations)
+    .filter(r => r?.type === "live-addition" && r.showId && /^[a-f0-9]{64}$/.test(r.sha256))
+    .map(r => r.showId));
+  if (!received.size) return ids;
+  const eligible = new Set(S.groups.filter(g => g.nopub === true && !g.recordingOnly && !g.gistId && !g.src
+    && /^(?:冬ハロ\d|ハロコン$)/.test(String(g.name || "").normalize("NFKC").trim())).map(g => g.id));
+  for (const sw of S.shows) {
+    if (received.has(sw.id) && eligible.has(sw.groupId) && sw.nopub === true && !sw.hidden && !sw.archive && !sw.archived
+        && !recoveryMaterialShow(sw)) ids.add(sw.groupId);
+  }
+  return ids;
+}
+function liveArtistFilterButtons() {
+  const concerts = ownerConcertGroupIds();
+  let shown = false;
+  return liveGroups().map(g => {
+    const concert = concerts.has(g.id);
+    if (concert && shown) return "";
+    if (concert) shown = true;
+    const active = concert ? concerts.has(U.showFilter) : U.showFilter === g.id;
+    const id = active ? U.showFilter : g.id;
+    return `<button class="chip sm" data-act="showfilter" data-id="${h(id)}"
+      style="${active ? "background:var(--accent);color:#0A0A0A" : ""}">${concert ? "ハロコン" : h(groupDisplayName(g))}</button>`;
+  }).join("");
+}
 function showDeliveryGroupId(sw) {
   if (!sw) return "";
   const privateId = [sw.groupId, sw.deliveryGroupId].find(id => privateDeliveryGroup(S.groups.find(g => g.id === id)));
@@ -1885,7 +1916,8 @@ function restoreViewSelection(previousShowId = S.showId, initial = false) {
   const selected = available.find(sw => sw.id === saved.showId);
   const fallback = available.find(sw => sw.id === S.showId) || available[0];
   S.showId = (selected || fallback || {}).id || "";
-  if (initial) {
+  const concerts = initial && selected && U.showFilter && !VIEW() ? ownerConcertGroupIds() : null;
+  if (initial && !(concerts?.has(U.showFilter) && concerts.has(selected.groupId))) {
     const latest = latestPerformance(VIEW() ? S.groupId : U.showFilter || (selected && showDeliveryGroupId(selected)) || S.groupId);
     if (latest) { S.showId = latest.id; if (VIEW()) U.allShows = false; }
   }
@@ -2046,9 +2078,11 @@ function showsFor() {
     && (!showGroupIds(sw).length || showGroupIds(sw).some(id => liveIds.has(id))
       || S.songs.some(so => so.showId === sw.id && !so.hidden)));
   if (gid === "__unassigned__") return regular.filter(sw => sw.deliveryMode !== "song" && !showDeliveryGroupId(sw));
-  if (!gid || !liveGroups().some((g) => g.id === gid)) return regular;
-  return regular.filter(sw => showGroupIds(sw).includes(gid)
-    || (sw.deliveryMode === "song" && sw.groupId === gid));
+  if (!gid || !liveIds.has(gid)) return regular;
+  const concerts = ownerConcertGroupIds();
+  const matches = concerts.has(gid) ? id => concerts.has(id) : id => id === gid;
+  return regular.filter(sw => showGroupIds(sw).some(matches)
+    || (sw.deliveryMode === "song" && matches(sw.groupId)));
 }
 function latestPerformance(groupId) {
   // Received shows can retain the editor's old group/archive metadata. Their
@@ -2064,7 +2098,9 @@ function setShowFilter(id) {
   const previous = U.showFilter;
   U.showFilter = id === "__unassigned__" || id === "__archive__" && !VIEW() || liveGroups().some(g => g.id === id) ? id : "";
   if (id && id !== previous && liveGroups().some(g => g.id === id)) {
-    const latest = latestPerformance(id);
+    const concerts = ownerConcertGroupIds();
+    const latest = concerts.has(id) && concerts.has(S.shows.find(sw => sw.id === S.showId)?.groupId)
+      ? null : latestPerformance(id);
     if (latest) { S.showId = latest.id; U.songIdx = 0; syncShowGroup(); }
   }
   // Browsing never changes the current performance or its publication destination.
@@ -8118,8 +8154,7 @@ function renderSheet() {
     const pickerNotes=NOTES(),pickerUnread=new Set(unreadSongs(pickerNotes).map(so=>so.id));
     const gfil = !VIEW() && (liveGroups().length > 1 || !!U.showFilter || liveGroups().some(privateDeliveryGroup)) ? `<div class="chips" style="margin-bottom:8px">
         <button class="chip sm" data-act="showfilter" data-id="" style="${!U.showFilter ? "background:var(--accent);color:#0A0A0A" : ""}">全公演を表示</button>
-        ${liveGroups().map((g) => `<button class="chip sm" data-act="showfilter" data-id="${g.id}"
-          style="${U.showFilter === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
+        ${liveArtistFilterButtons()}
       </div>` : "";
     const shows = groupedPerformanceHTML(showsFor(), (sw) => `<button class="ghost performance-show-choice" data-act="jumpshow" data-id="${sw.id}"
         style="${sw.id === S.showId ? "background:var(--accent);color:#0A0A0A" : ""}">${h(sw.name)}</button>`);
@@ -11737,8 +11772,7 @@ function viewSetup() {
     ${S.shows.some(sw => !sw.hidden && sw.deliveryMode !== "song" && !showDeliveryGroupId(sw)) ? `<button class="ghost" data-act="showfilter" data-id="__unassigned__" style="color:var(--bad);margin-bottom:12px">グループ未設定の公演を確認</button>` : ""}
     ${liveGroups().length > 1 || !!U.showFilter || (!VIEW() && liveGroups().some(privateDeliveryGroup)) ? `<div class="chips" style="margin-bottom:10px">
       <button class="chip sm" data-act="showfilter" data-id="" style="${!U.showFilter ? "background:var(--accent);color:#0A0A0A" : ""}">全公演を表示</button>
-      ${liveGroups().map((g) => `<button class="chip sm" data-act="showfilter" data-id="${g.id}"
-        style="${U.showFilter === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
+      ${liveArtistFilterButtons()}
     </div>` : ""}
     <section data-performance-selector>
     <h4 class="head">公演    ${VIEW() ? "" : '<button class="chip sm" data-act="owner-live-file">ファイルから追加</button>'}</h4>
@@ -11854,6 +11888,9 @@ document.addEventListener('click', async event => {
 const verifiedBackupSelectPending = new WeakMap();
 function preserveNativeSelection(event) {
   const field=event.target;
+  // Choosing a song in a read-only file never edits the owner archive.
+  // Do not block its native change event on the storage that just failed.
+  if (field?.closest?.('dialog[data-live-file-preview]')) return;
   if (!field || field.tagName!=='SELECT' || VIEW() || preview || field.closest?.('[data-save-on-submit]') || verifiedBackupWidgetReplay.has(field)) return;
   event.stopImmediatePropagation();
   const existing=verifiedBackupSelectPending.get(field);
