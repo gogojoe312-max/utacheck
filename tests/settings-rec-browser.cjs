@@ -230,6 +230,30 @@ async function readableTitles(page,rec){
    await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
    assert(await dotPage.evaluate(()=>S.shows.filter(x=>x.id==='qa-local-live'&&x.nopub).length===1&&S.songs.some(x=>x.id==='qa-local-song'&&x.lines[0].parts[0]==='qa-local-person')&&S.shows.some(x=>x.id==='qa-stage-anchor')));
    dotPage.on('dialog',d=>d.dismiss());
+   await dotPage.goto(new URL('?openShow=qa-auto-live',origin).href);
+   await dotPage.locator('[data-owner-show-waiting]').waitFor();
+   await dotPage.waitForFunction(()=>!PrivatePreparationUI.isReceiving()&&!saving);
+   const liveReceipt=await dotPage.evaluate(async raw=>{
+    recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;
+    S.ghToken='qa-direct';save();await saveNow();
+    const manifest=JSON.parse(raw),op=JSON.parse(raw.replaceAll('qa-local-','qa-auto-')).operations[0];
+    op.sha256=await PrivatePreparation.digest(op.packet);
+    manifest.operations.push(op);
+    const reports=[];
+    window.PrivatePreparationSource={read:async()=>({status:'ready',sourceSha:'7'.repeat(40),manifest})};
+    window.PreparationResults={...window.PreparationResults,write:async({report})=>{
+      PreparationResults.validate(report);reports.push(report);return {status:'confirmed'};
+    }};
+    const result=await PrivatePreparationUI.receive(true);
+    return {result,reports};
+   },liveFile);
+   assert.equal(liveReceipt.result.status,'applied',JSON.stringify(liveReceipt.result));
+   assert.deepEqual(liveReceipt.reports.at(-1).operations.map(op=>op.code),['LIVE_SAVED','LIVE_RENDERED']);
+   assert(!JSON.stringify(liveReceipt.reports).includes('直接追加した合成歌詞'));
+   await dotPage.waitForFunction(()=>S.showId==='qa-auto-live'&&!saving&&!saveDirty);
+   await dotPage.reload();
+   await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
+   assert(await dotPage.evaluate(()=>S.showId==='qa-auto-live'&&S.shows.filter(x=>x.id==='qa-auto-live'&&x.nopub).length===1));
    const liveNameResult=await checkLiveNameConversion(dotPage,width,{screenshot});await dotContext.close();contexts.delete(dotContext);
    const wordContext=engine==='webkit'
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-word-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})

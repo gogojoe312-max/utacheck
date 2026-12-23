@@ -637,6 +637,25 @@
  }
  const resultKey='private-preparation:results:v1';
  let resultDelivery={status:'waiting'};
+ // A receipt for a packet is not proof that its rows survived storage or were rendered.
+ function liveEvidence(state,op){
+  const {show,songs}=op.packet;
+  const stored=state.shows?.find(x=>x.id===show.id&&!x.hidden);
+  if(!stored||!songs.length||!songs.every(item=>{
+   const row=state.songs?.find(x=>x.id===item.id&&x.showId===show.id&&!x.hidden);
+   const lines=row?.lines??state.songLib?.[row?.L];
+   return row&&row.title===item.title&&JSON.stringify(lines)===JSON.stringify(item.lines)&&JSON.stringify(row.roster)===JSON.stringify(item.roster);
+  }))return 'LIVE_MISSING_OR_CHANGED';
+  if(S.recMode||U.view!=='live'||S.showId!==show.id||U.menu||U.sheet||U.picker||U.overview||typeof song!=='function')return 'LIVE_SAVED';
+  const selected=song(),item=songs.find(x=>x.id===selected?.id);
+  if(!item||JSON.stringify(selected.lines)!==JSON.stringify(item.lines))return 'LIVE_SAVED';
+  const visible=Array.from(document.querySelectorAll('[data-lyric-line] .txt')).some(el=>{
+   const idx=Number(el.closest('[data-lyric-line]').dataset.lyricLine);
+   const line=item.lines[idx],rect=el.getBoundingClientRect();
+   return line?.t?.trim()&&el.textContent.trim()===line.t.trim()&&rect.height>0&&rect.width>0&&rect.bottom>0&&rect.top<innerHeight&&rect.right>0&&rect.left<innerWidth&&getComputedStyle(el).visibility==='visible';
+  });
+  return visible?'LIVE_RENDERED':'LIVE_SAVED';
+ }
  async function reportResults(manifest,sourceSha,outcomes={}){
   if(!root.PreparationResults||dedicatedToken||!S.ghToken)return;
   try{
@@ -650,6 +669,17 @@
    if(box&&(!/^device-[a-f0-9]{32}$/.test(box.clientId)||!Number.isSafeInteger(box.sequence)||box.sequence<0))throw failure('RESULT_STORAGE_UNVERIFIED');
    if(!box){const bytes=crypto.getRandomValues(new Uint8Array(16));box={clientId:'device-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''),sequence:0};}
    const report=root.PreparationResults.build({state,manifest,sourceSha,clientId:box.clientId,sequence:box.sequence+1,appVersion:APP_VER,outcomes});
+   const liveOps=manifest.operations.filter(op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub);
+   for(const op of liveOps){
+    const result=report.operations.find(x=>x.id===op.id);
+    if(result?.status!=='applied')continue;
+    const prefix=/iPhone/.test(navigator.userAgent||'')?'IPHONE_':'';
+    const evidence=liveEvidence(state,op);
+    const prior=box.report?.operations?.find(x=>x.id===op.id&&x.sha256===op.sha256&&x.appliedAt===result.appliedAt);
+    result.code=prefix+evidence;
+    if(evidence==='LIVE_SAVED'&&prior?.code===prefix+'LIVE_RENDERED'&&box.report.appVersion===APP_VER)result.code=prior.code;
+    if(evidence==='LIVE_MISSING_OR_CHANGED')result.status='held';
+   }
    // Only assert list presence after a durable read and a real owner list render.
    if(ownerREC()&&document.querySelector?.('[data-settings-panel="rec-materials"]')){
     const visible=new Set(Array.from(document.querySelectorAll('[data-rec-song]'),el=>el.dataset.recSong));
@@ -769,7 +799,7 @@
     &&activeSlots.every(current=>/^\d{4}-\d{2}-\d{2}$/.test(current.date||'')&&op.packet.plan.slots.every(next=>/^\d{4}-\d{2}-\d{2}$/.test(next.date||'')&&next.date>current.date));
    // Adding a separate LIVE show cannot change the active REC slot or its material.
    const eligible=unapplied.filter(op=>!activePlan||['recording-song','original-excel','recording-update'].includes(op.type)
-    ||op.type==='live-addition'&&op.packet.version===2||futureAddition(op));
+    ||op.type==='live-addition'&&(op.packet.version===2||op.packet.version===1&&op.packet.group?.nopub===true)||futureAddition(op));
    // Prioritize independent, private dated sessions before unrelated workbooks.
    const dated=op=>op.type==='recording-addition'&&op.packet.group?.nopub&&op.packet.songs?.every(song=>song.recSession?.label);
    const dateKey=op=>op.packet.plan?.slots?.[0]?.date||'';
@@ -779,6 +809,12 @@
    const blocked=unapplied.filter(op=>dated(op)&&!eligible.includes(op)&&dateKey(op)>=today);
    if(blocked.length)await holdConflict(blocked[0],token,'進行中の録音予定を保持しています。');
    const pending=[...eligible.filter(dated).sort((a,b)=>rank(a)-rank(b)),...eligible.filter(op=>!dated(op))];
+   const requested=typeof ownerLinkedShowId==='function'?ownerLinkedShowId():'';
+   const standalone=op=>op.type==='live-addition'&&op.packet.version===1&&op.packet.group?.nopub===true;
+   if(requested&&pending.some(op=>standalone(op)&&op.packet.show.id===requested)){
+    const rankLive=op=>standalone(op)?(op.packet.show.id===requested?0:1):2;
+    pending.sort((a,b)=>rankLive(a)-rankLive(b));
+   }
    const receivedAt=Date.now();
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
    if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
@@ -824,6 +860,9 @@
      if(operation.type==='live-addition'){
       const showId=operation.packet.show.id;
       if(!existingReceipt)addedLiveShows.push(showId);
+      if(requested===showId&&standalone(operation)&&ownerLinkedShowId()===showId&&ready()&&openOwnerLiveShow(showId)){
+       clearOwnerShowLink();keepCurrentShow();render(true);await saveNow();
+      }
       const savedShow=S.shows.find(show=>show.id===showId);
       if(savedShow && !savedShow.nopub)changedLiveDelivery=true;
      }
