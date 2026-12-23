@@ -502,7 +502,8 @@
   else fail('INVALID_OPERATION');
   if(!result?.state||result.state===current&&!['recording-schedule','original-excel'].includes(operation.type))fail('INVALID_OPERATION');
   const counts=operation.type==='original-excel'?{linked:result.linked,stored:result.stored,unmatched:result.unmatched,...(result.targetSha256?{targetSha256:result.targetSha256}:{})}:{};
-  const updatedReceipt=receipt?(operation.type==='original-excel'&&result.targetSha256&&result.targetSha256!==receipt.targetSha256?{...receipt,...counts}:receipt):{sha256:operation.sha256,type:operation.type,at:now,...counts};
+  const updatedReceipt=receipt?(operation.type==='original-excel'&&result.targetSha256&&result.targetSha256!==receipt.targetSha256?{...receipt,...counts}:receipt):{sha256:operation.sha256,type:operation.type,at:now,...counts,
+    ...(operation.type==='live-addition'&&operation.packet.version===1?{showId:operation.packet.show.id}:{})};
   return {...result,status:'applied',state:{...result.state,privatePreparations:{...ledger,[operation.id]:updatedReceipt}}};
  }
  const api=Object.freeze({validate,apply,digest,superseded,repairLiveShowDelivery,checkOriginalExcel,mergeLive,mergeLiveUpdate,mergeMaterialUpdate,mergeRecordingSong});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrivatePreparation=api;

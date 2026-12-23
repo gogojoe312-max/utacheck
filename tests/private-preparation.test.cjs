@@ -85,7 +85,7 @@ test('live addition appends new private identities and preserves every original 
  const result=P.apply(state,op,adapters,NOW);assert.equal(result.status,'applied');assert.deepEqual(state,before);
  for(const key of Object.keys(before).filter(k=>!['groups','shows','songs','members'].includes(k)))assert.deepEqual(result.state[key],before[key],key);
  for(const key of ['groups','shows','songs','members'])assert.deepEqual(result.state[key].slice(0,before[key].length),before[key],key);
- assert.deepEqual(result.state.privatePreparations[op.id],{sha256:op.sha256,type:op.type,at:NOW});
+ assert.deepEqual(result.state.privatePreparations[op.id],{sha256:op.sha256,type:op.type,at:NOW,showId:op.packet.show.id});
  assert.equal(result.state.groups.at(-1).nopub,true);assert.equal(result.state.shows.at(-1).nopub,true);
  assert.equal(result.state.songs.at(-1).groupId,'private-group');assert.equal(result.state.songs.at(-1).showId,'private-show');
  assert.deepEqual(result.state.songs.at(-1).roster,['private-member']);assert.equal(result.state.members.at(-1).id,'private-member');

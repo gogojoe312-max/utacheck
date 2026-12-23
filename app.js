@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.113";
+const APP_VER = "16.41.58.114";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1955,17 +1955,57 @@ function openOwnerLiveShow(id) {
   syncShowGroup(); rememberViewSelection(); save();
   return true;
 }
+// The owner can receive a private show into a brand-new group. Keep this
+// shortcut independent of the currently selected group and its folder order.
+function ownerPrivateLiveRows(addedIds) {
+  if (VIEW() || preview || previewLoading || /^#[ge]=/.test(location.hash) || !recordingInboxCanWrite()) return [];
+  const receipts = Object.values(S.privatePreparations || {}).filter(r => r?.type === "live-addition");
+  const received = new Map(receipts.filter(r => r.showId).map(r => [r.showId, r.at || 0]));
+  const legacy = receipts.some(r => !r.showId);
+  if (!received.size && !legacy && !addedIds) return [];
+  const groups = new Set(S.groups.filter(g => g.nopub && !g.recordingOnly && !g.gistId && !g.src).map(g => g.id));
+  const shows = S.shows.filter(sw => sw.nopub && groups.has(sw.groupId) && !sw.hidden && !sw.archive && !sw.archived
+    && !recoveryMaterialShow(sw) && (addedIds ? addedIds.includes(sw.id) : received.has(sw.id) || legacy));
+  const counts = new Map();
+  for (const so of S.songs) if (!so.hidden && !so.archived && !so.archive)
+    counts.set(so.showId,(counts.get(so.showId) || 0) + 1);
+  return performanceSelectionOrder(shows.filter(sw => counts.has(sw.id)))
+    .map(sw => ({show:sw, count:counts.get(sw.id), at:received.get(sw.id) || 0}))
+    .sort((a,b) => b.at - a.at);
+}
 function openLatestOwnerLaunchShow(addedIds) {
   if (!normalStartupInitialized || S.recMode || VIEW() || preview || previewLoading || document.hidden ||
       U.view !== "live" || U.overview || U.picker || U.showFilter === "__archive__" || U.showFilter === "__unassigned__" ||
-      ownerLinkedShowId() || /^#[ge]=/.test(location.hash) || startupRecoverySourceKind || typingNow()) return;
+      ownerLinkedShowId() || /^#[ge]=/.test(location.hash) || startupRecoverySourceKind || typingNow() ||
+      renderPointers.size || Date.now() < scrollingUntil || pitchStartPending || PT.on || micStream) return;
   const selected = S.shows.find(sw => sw.id === S.showId);
-  const latest = latestPerformance(U.showFilter || showDeliveryGroupId(selected) || S.groupId);
+  const fresh = ownerPrivateLiveRows(addedIds)[0]?.show;
+  const latest = fresh || latestPerformance(U.showFilter || showDeliveryGroupId(selected) || S.groupId);
   if (latest && latest.id !== S.showId && addedIds.includes(latest.id) && openOwnerLiveShow(latest.id)) render();
 }
+function ownerRecentLiveHTML() {
+  const rows = ownerPrivateLiveRows().slice(0, 3);
+  return rows.length ? '<div class="note">本人用の公演</div>' + rows.map(({show, count}) =>
+    `<button class="card row" data-act="owner-recent-open" data-id="${h(show.id)}" style="width:100%;text-align:left;gap:8px;padding:10px 12px;margin-bottom:5px;min-height:44px">
+      <span class="grow" style="min-width:0;overflow-wrap:anywhere">${h(show.name)}</span>
+      <span style="white-space:nowrap;color:var(--accent)">${count}曲 ›</span></button>`).join("") : "";
+}
+function refreshOwnerRecentLive() {
+  const target = document.querySelector('[data-owner-recent-live]');
+  if (target && !S.recMode && !VIEW() && !preview) target.innerHTML = ownerRecentLiveHTML();
+}
+function ownerReceiveHTML() {
+  if (VIEW() || preview || previewLoading || !recordingInboxCanWrite()) return "";
+  if (typeof PrivatePreparationUI === "undefined") return '<p class="note">受信機能を読み込めませんでした。保存済みの公演はそのままです。</p>';
+  const status = S.recMode ? '<p class="note" data-private-preparation-status role="status">公演の受信を確認しています。</p>' : PrivatePreparationUI.settingsHTML();
+  return `<div class="row" style="gap:8px;margin-bottom:8px">
+    <div class="grow" style="min-width:0;overflow-wrap:anywhere">${status}${PrivatePreparationUI.accessHTML?.() || ""}</div>
+    <button class="chip sm" style="flex:none;min-height:40px" data-act="owner-receive-now">再確認</button></div>`;
+}
 function linkedOwnerShowWaitingHTML() {
-  return '<div class="hd"><b>公演を開く</b></div><div class="scroll pad" data-owner-show-waiting><p>この端末にはまだ公演がありません。公演ファイルから歌割りを直接追加できます。</p><button class="primary" data-act="owner-live-file">公演ファイルを追加</button>'+
-    '<button class="ghost" data-act="owner-show-cancel">戻る</button></div>';
+  return '<div class="hd"><b>公演を開く</b></div><div class="scroll pad" data-owner-show-waiting><p>この端末にはまだ指定の公演がありません。受信すると自動で開きます。</p>'
+    + ownerReceiveHTML() + '<button class="primary" data-act="owner-live-file">公演ファイルを追加</button>'
+    + '<button class="ghost" data-act="owner-show-cancel">戻る</button></div>';
 }
 
 function selectShow(id) {
@@ -11695,6 +11735,8 @@ function viewSetup() {
     </div>` : ""}
     <section data-performance-selector>
     <h4 class="head">公演    ${VIEW() ? "" : '<button class="chip sm" data-act="owner-live-file">ファイルから追加</button>'}</h4>
+    <div data-owner-recent-live>${ownerRecentLiveHTML()}</div>
+    ${ownerReceiveHTML()}
     <p class="note">フォルダを開いて公演を選択 · ⣿をドラッグして並べ替え · フォルダ内は新しい日付順</p>
     <div class="organize-create"><button class="primary" data-act="newshow">＋ 公演を追加</button><button class="chip" data-act="newfolder">＋ フォルダ</button></div>
     ${U.showFilter !== "__archive__" ? `<div class="performance-folder-order"><span class="note">フォルダ：${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? "手動順" : "新しい日付順"}</span>${S.performanceFolderOrders?.[JSON.stringify([U.showFilter || ""])]?.mode === "manual" ? '<button class="chip sm" data-act="folder-sort">新しい日付順に戻す</button>' : ""}</div>` : ""}
@@ -11899,6 +11941,21 @@ document.addEventListener("click", async (e) => {
   resetAbsenceEditBatch();
   // Diagnostics must not commit or blur unsaved input through the generic button path.
   if (a === 'publication-inspect') { void inspectPublication(id); return; }
+  if (a === "owner-receive-now") {
+    if (!VIEW() && !preview && !previewLoading && recordingInboxCanWrite() && typeof PrivatePreparationUI !== "undefined") {
+      b.disabled = true;
+      try {
+        const result = await PrivatePreparationUI.receive(true);
+        if (result?.status === "throttled") {
+          const note = b.parentElement?.querySelector("[data-private-preparation-status]");
+          if (note) note.textContent = "今は受信を制限されています。自動で再確認します。";
+        }
+        refreshOwnerRecentLive();
+      }
+      finally { b.disabled = false; }
+    }
+    return;
+  }
   if (a === 'app-update-check') { void checkAppUpdate(); return; }
   if (a === 'app-update-reload') { void reloadForAppUpdate(); return; }
   if (a === "rec-browse-mode") { e.preventDefault(); selectRecordingBrowseMode(id); return; }
@@ -13291,6 +13348,9 @@ document.addEventListener("click", async (e) => {
     case "show-actions": U.menu = {kind:"organize",mode:"actions",id}; renderSheet(); break;
     case "editshow": U.menu = {kind:"organize",mode:"show",id}; renderSheet(); break;
     case "org-close": document.activeElement?.blur(); U.menu = null; renderSheet(); break;
+    case "owner-recent-open":
+      if (!S.recMode && ownerPrivateLiveRows().some(row => row.show.id === id) && openOwnerLiveShow(id)) render();
+      break;
     case "owner-show-cancel": clearOwnerShowLink(); render(); break;
 
     case "useshow": selectShow(id); U.view = "live"; render(); break;
