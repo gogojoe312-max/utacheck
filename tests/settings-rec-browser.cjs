@@ -207,6 +207,26 @@ async function readableTitles(page,rec){
    const dotRecResult=await checkRecordingPreparation(dotPage,width,{screenshot});
    const liveShowResult=await checkLiveShowPreparation(dotPage,width,{screenshot});
    const ownerShowLinkResult=await checkOwnerShowLink(dotPage,width,{screenshot});
+   await dotPage.goto(new URL('?openShow=qa-local-live',origin).href);
+   await dotPage.locator('[data-owner-show-waiting]').waitFor();
+   await dotPage.waitForFunction(()=>!PrivatePreparationUI.isReceiving()&&!saving);
+   const liveFile=await dotPage.evaluate(async()=>{
+    const packet={app:'utacheck-live-addition',version:1,group:{id:'qa-local-group',name:'合成非公開',nopub:true},
+     members:[{id:'qa-local-person',name:'合甲'}],show:{id:'qa-local-live',name:'合成公演'},
+     songs:[{id:'qa-local-song',title:'合成曲',roster:['qa-local-person'],lines:[{label:'合甲',t:'直接追加した合成歌詞',parts:['qa-local-person']}]}]};
+    return JSON.stringify({app:'utacheck-private-preparation',version:1,owner:'gogojoe312-max',revision:'qa-live',createdAt:new Date().toISOString(),
+      operations:[{type:'live-addition',id:'qa-local-add',packet,sha256:await PrivatePreparation.digest(packet)}]});
+   });
+   dotPage.removeAllListeners('dialog');
+   dotPage.once('dialog',d=>d.accept());
+   const chooseLive=dotPage.waitForEvent('filechooser');
+   await dotPage.locator('[data-act="owner-live-file"]').first().click();
+   await (await chooseLive).setFiles({name:'test.json',mimeType:'application/json',buffer:Buffer.from(liveFile)});
+   await dotPage.waitForFunction(()=>S.showId==='qa-local-live'&&!saving&&!saveDirty);
+   await dotPage.reload();
+   await dotPage.locator('[data-lyric-line] .txt').filter({hasText:'直接追加した合成歌詞'}).first().waitFor();
+   assert(await dotPage.evaluate(()=>S.shows.filter(x=>x.id==='qa-local-live'&&x.nopub).length===1&&S.songs.some(x=>x.id==='qa-local-song'&&x.lines[0].parts[0]==='qa-local-person')&&S.shows.some(x=>x.id==='qa-stage-anchor')));
+   dotPage.on('dialog',d=>d.dismiss());
    const liveNameResult=await checkLiveNameConversion(dotPage,width,{screenshot});await dotContext.close();contexts.delete(dotContext);
    const wordContext=engine==='webkit'
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-word-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})

@@ -64,8 +64,8 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
       window.__qaReleaseShow=release;
       const report=async ({report})=>({status:'confirmed',sequence:report.sequence});
       const source={read:async()=>({status:'ready',sourceSha,manifest:await available || manifest}),report};
-      window.PrivatePreparationSource=window.ProgressPreparationSource=window.PreparationRelaySource=source;
-      window.PreparationResults={...window.PreparationResults,relayReport:report};
+      S.ghToken='qa-direct';window.PrivatePreparationSource=source;
+      window.PreparationResults={...window.PreparationResults,write:report};
       recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};
       recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;
     },{once:true});

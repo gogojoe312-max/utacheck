@@ -75,21 +75,22 @@ async function checkOwnerShowLink(page, width, {screenshot}) {
     songs:[{id:'qa-stage-delayed-first',parsed:{title:'受信した合成曲',lines:[['合乙','到着した合成歌詞']]}}]};
   const operation = {id:'qa-stage-delayed-op',type:'live-addition',packet,
     sha256:createHash('sha256').update(JSON.stringify(packet)).digest('hex')};
-  // Replace only the remote transport. The real retry button, owner gate,
+  // Replace only the remote transport. The real receiver, owner gate,
   // source hash check, state transaction, and subsequent navigation all run.
   await page.evaluate(operation => {
     const report = async ({report}) => ({status:'confirmed',sequence:report.sequence});
     const source = {report,read:async ({owner}) => ({status:'ready',sourceSha:'9'.repeat(40),
       manifest:{app:'utacheck-private-preparation',version:1,owner,revision:'qa-delayed-link',
         createdAt:'2031-03-02T00:00:00Z',operations:[operation]}})};
-    window.PrivatePreparationSource = window.ProgressPreparationSource = window.PreparationRelaySource = source;
-    window.PreparationResults = {...window.PreparationResults,relayReport:report};
+    S.ghToken='qa-direct';window.PrivatePreparationSource = source;
+    window.PreparationResults = {...window.PreparationResults,write:report};
     recordingInboxProfileRequired = true;
     recordingInboxOwner = {canWrite:true}; recordingInboxIntegration = setupRecordingInboxIntegration();
     startupRecoveryNetworkHold = true;
   }, operation);
   await page.waitForFunction(() => !PrivatePreparationUI.isReceiving());
-  await page.locator('[data-act="owner-show-retry"]').click();
+  assert.equal(await page.locator('[data-act="owner-show-retry"]').count(),0);
+  await page.evaluate(()=>PrivatePreparationUI.receive(true));
   await waitForSong('qa-stage-delayed','qa-stage-delayed-first');
   assert.equal(await page.locator('[data-lyric-line] .txt').first().innerText(), '到着した合成歌詞');
   await page.waitForFunction(() => !PrivatePreparationUI.isReceiving() && !saveDirty && !saving);

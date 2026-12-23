@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {checkRecLiveIsolation}=require('./rec-live-isolation-browser-helper.cjs');
 const {fixture,clone,digest}=require('./recording-preparation-fixture.cjs');
 async function checkRecordingPreparation(page,width,{screenshot}){
- const dedicated=width===390,token=dedicated?'github_pat_'+'q'.repeat(40):'qa-dot-private-connection';
+ const dedicated=false,token='qa-direct-private-connection';
  const f=fixture(),reports=new Map(),calls=[];
  f.anchor.packet.plan.slots[2].name='乙（条件付き）';f.state.plan.slots[2].name='乙（条件付き）';f.update.before.slots[2].name='乙（条件付き）';
  f.anchor.sha256=digest(f.anchor.packet);f.state.privatePreparations[f.anchor.id].sha256=f.anchor.sha256;f.update.anchor.sha256=f.update.previous.sha256=f.anchor.sha256;f.operation.sha256=digest(f.update);
@@ -30,9 +30,9 @@ async function checkRecordingPreparation(page,width,{screenshot}){
  });
  await page.clock.install({time:new Date('2026-10-26T00:00:00Z')});
  await page.evaluate(async({state,dedicated,token})=>{
-  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('shinkou',2);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-  await new Promise((resolve,reject)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put({settings:{sync:{on:true,owner:'gogojoe312-max',repo:'shinkou-data',path:'data.json',branch:'main',token:'qa-dot-private-connection'}}},'state');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();
-  S={...structuredClone(S0),...state,deviceId:S.deviceId,viewer:dedicated,recMode:true,rsongId:'dot-song',ghToken:''};
+
+
+  S={...structuredClone(S0),...state,deviceId:S.deviceId,viewer:dedicated,recMode:true,rsongId:'dot-song',ghToken:token};
   recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;saveErr=false;
   Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,showRecovery:false,busy:false,importing:false,recArtistFilter:''});renderPointers.clear();scrollingUntil=0;render(true);save();await saveNow();if(saveErr)throw Error('seed save');
   if(dedicated)await idbPut('private-preparation:read-credential:v1',{version:1,owner:'gogojoe312-max',repo:'shinkou-data',token});
@@ -105,6 +105,6 @@ async function checkRecordingPreparation(page,width,{screenshot}){
  await page.reload();await page.waitForFunction(()=>normalStartupInitialized);assert.equal(await page.evaluate(()=>S.recordingUpdateHeads['dot-session'].revision),3);assert.equal(await page.evaluate(()=>S.plan.slots.find(s=>s.id==='slot-1').recActualSchedule.date),'2026-10-27');
  const isolation=await checkRecLiveIsolation(page,width,{screenshot,receive,anchor:f.anchor,append:op=>{manifest.operations.push(op);manifest.revision='qa-dot-rec-only';sourceSha='f'.repeat(40);}});
  if(dedicated)assert.equal(calls.filter(c=>c.method==='PUT').length,0,'The read-only credential only proves ownership to the server');
- return {...isolation,dotRecResultCredentialMode:dedicated?'read-only-source-owner-relay':'saved-progress-private-writer',dotRecVersionedScheduleAndLyrics:true,dotRecDateOrderTimesBreaksExactScreen:true,dotRecPreservedManualNotesMediaAndPublicSharing:true,dotRecRealReceiveSaveReload:true,dotRecPrivateResultSaveAndReread:true,dotRecConflictsHeldAndReported:true,dotRecDuplicateNoExtraWrites:true,dotRecHeldCorrectionAppliedAndReloaded:true,dotRecPrecommitInterruptionRetriesSafely:true,dotRecCrossYearDateControlsAndHistory:true};
+ return {...isolation,dotRecResultCredentialMode:'direct-private-writer',dotRecVersionedScheduleAndLyrics:true,dotRecDateOrderTimesBreaksExactScreen:true,dotRecPreservedManualNotesMediaAndPublicSharing:true,dotRecRealReceiveSaveReload:true,dotRecPrivateResultSaveAndReread:true,dotRecConflictsHeldAndReported:true,dotRecDuplicateNoExtraWrites:true,dotRecHeldCorrectionAppliedAndReloaded:true,dotRecPrecommitInterruptionRetriesSafely:true,dotRecCrossYearDateControlsAndHistory:true};
 }
 module.exports={checkRecordingPreparation};
