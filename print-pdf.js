@@ -2,6 +2,29 @@
 (function (global) {
   'use strict';
 
+  // Fixed same-origin scripts are available from the offline shell too.
+  // Share concurrent loads, but never cache a failed attempt.
+  const loading = new Map();
+  function requireScript(file,ready) {
+    if (ready()) return Promise.resolve();
+    if (loading.has(file)) return loading.get(file);
+    const task = new Promise((resolve,reject) => {
+      const script = global.document.createElement('script');
+      const failed = () => reject(new Error('PDF機能を読み込めません。通信を確認してもう一度お試しください。'));
+      script.onload = () => ready() ? resolve() : failed();
+      script.onerror = failed;
+      script.src = 'vendor/' + file;
+      global.document.head.appendChild(script);
+    }).finally(() => loading.delete(file));
+    loading.set(file,task);
+    return task;
+  }
+  const prepareReader = () => requireScript('pdf.min.js', () => !!global.pdfjsLib?.getDocument);
+  const prepareExport = () => Promise.all([
+    requireScript('html2canvas.min.js', () => typeof global.html2canvas === 'function'),
+    requireScript('jspdf.umd.min.js', () => typeof global.jspdf?.jsPDF === 'function')
+  ]);
+
   const SCALE = 2;
   const MAX_PAGES = 60;
   const MAX_NODES = 60000;
@@ -132,5 +155,5 @@
     }
   }
 
-  global.PrintPDF = Object.freeze({create});
+  global.PrintPDF = Object.freeze({create,prepareReader,prepareExport});
 })(typeof window !== 'undefined' ? window : globalThis);

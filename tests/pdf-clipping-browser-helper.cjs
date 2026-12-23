@@ -54,7 +54,7 @@ async function checkPDFClipping(page,width,{screenshot}){
   await page.locator('[data-act="prlook"]').click();await page.waitForSelector('#prpage .xlt');await page.evaluate(()=>fitPrintDOM());
   await page.locator('[data-act="doprint"]').click();await page.waitForFunction(()=>!U.pdfBuilding&&!!U.pdfExport?.blob);
   const pdf=await page.evaluate(async()=>{
-   const data=new Uint8Array(await U.pdfExport.blob.arrayBuffer());pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';const doc=await pdfjsLib.getDocument({data:data.slice()}).promise;
+   const data=new Uint8Array(await U.pdfExport.blob.arrayBuffer());await PrintPDF.prepareReader();pdfjsLib.GlobalWorkerOptions.workerSrc='vendor/pdf.worker.min.js';const doc=await pdfjsLib.getDocument({data:data.slice()}).promise;
    const pdfPage=await doc.getPage(1),viewport=pdfPage.getViewport({scale:1.5}),canvas=document.createElement('canvas');canvas.id='qa-saved-pdf';canvas.width=viewport.width;canvas.height=viewport.height;
    await pdfPage.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
    const viewer=document.createElement('div');viewer.id='qa-saved-pdf-viewer';viewer.style='position:fixed;inset:0;z-index:100000;background:#222;overflow:auto';canvas.style='display:block;width:100%;height:auto';viewer.append(canvas);document.body.append(viewer);

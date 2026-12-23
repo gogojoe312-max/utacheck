@@ -10,7 +10,7 @@ function fixture(options={}){
  navigator:{canShare:()=>true,share:async()=>{shares++;if(options.shareError)throw Object.assign(Error('test'),{name:options.shareError});}},
  showName:()=> 'Synthetic show',songName:s=>s.title,SONGS:()=>[],fitPrintDOM(){},renderSheet(){},
  alert:x=>alerts.push(x),downloadBlob:(...args)=>downloads.push(args),
- PrintPDF:{create:async()=>{await options.build?.(c);if(options.error)throw Error('render failure');return {blob:new Blob(['%PDF-1.4 test'],{type:'application/pdf'}),filename:'Synthetic.pdf',pages:2};}}
+ PrintPDF:{prepareExport:async()=>{c.enginesReady=true;},create:async()=>{assert.equal(c.enginesReady,true);await options.build?.(c);if(options.error)throw Error('render failure');return {blob:new Blob(['%PDF-1.4 test'],{type:'application/pdf'}),filename:'Synthetic.pdf',pages:2};}}
  });
  for(const name of ['closePdfExport','sharePdfExport','savePrintPDF','autoPrint'])vm.runInContext(fn(name),c);
  return {c,alerts,downloads,revoked,button,shares:()=>shares,prints:()=>prints};
