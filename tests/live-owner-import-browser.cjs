@@ -202,6 +202,17 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
           && S.songs.some(s=>s.showId===id && s.groupId===gid && s.lines[0].parts[0]===member)
           && S.privatePreparations[id+'-op'].showId===id;
       })), 'The artist filter preserves the chosen show and independent private groups on reload');
+    await page.evaluate(()=>{
+      U.view='setup';U.menu=null;U.sheet=null;render(true);
+      document.querySelector('[data-owner-access]').click();
+    });
+    const opt=page.locator('[data-owner-receipts]');
+    assert.equal(await opt.isChecked(),false);
+    await opt.check();
+    assert.match(await page.locator('[data-owner-key]').getAttribute('href'),/contents=write/);
+    await opt.uncheck();
+    assert.match(await page.locator('[data-owner-key]').getAttribute('href'),/contents=read/);
+    await page.locator('[data-private-preparation-close]').click();
     assert.deepEqual(errors, []);
     return {largeOwnerLiveReload:true,ownerFilePreview:true,ownerConcertFilter:true};
   } finally {

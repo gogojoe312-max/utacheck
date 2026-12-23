@@ -3,16 +3,17 @@
  'use strict';
  const config=Object.freeze({owner:'gogojoe312-max',repo:'shinkou-data'});
  const credentialKey='private-preparation:read-credential:v1';
- let credentialLoaded=false,dedicatedToken=null,connectionBlocked=false,connectionPending=false;
+ let credentialLoaded=false,dedicatedToken=null,receiptAccess=false,connectionBlocked=false,connectionPending=false;
  const sourceToken=()=>dedicatedToken||S.ghToken;
  const readSource=options=>PrivatePreparationSource.read(options);
+ const resultWriter=()=>receiptAccess?dedicatedToken:S.ghToken;
  const validReadToken=token=>typeof token==='string'&&/^github_pat_[A-Za-z0-9_]{20,300}$/.test(token);
  async function loadCredential(){
   if(credentialLoaded)return;
   const record=await idbGet(credentialKey);
   if(record!==undefined&&record!==null){
-   if(record.version!==1||record.owner!==config.owner||record.repo!==config.repo||!validReadToken(record.token))throw failure('CREDENTIAL_UNREADABLE');
-   dedicatedToken=record.token;
+   if(!(record.version===1||record.version===2&&record.receipts===true)||record.owner!==config.owner||record.repo!==config.repo||!validReadToken(record.token))throw failure('CREDENTIAL_UNREADABLE');
+   dedicatedToken=record.token;receiptAccess=record.version===2;
   }
   credentialLoaded=true;
  }
@@ -95,7 +96,7 @@
   }
   if(status.kind==='connected')return '本人用の読み取り接続を保存しました。更新を自動で確認します。';
   if(status.kind==='connection-error')return '接続を保存できませんでした。アプリを開き直して確認してください。';
-  if(status.kind==='invalid-read-token')return 'GitHubで作成した読み取り専用の fine-grained token を入力してください。';
+  if(status.kind==='invalid-read-token')return 'GitHubで作成した本人用の fine-grained token を入力してください。';
   const originals=status.originals,originalText=originals?.files?' 元Excel '+originals.files+'件を保存、'+originals.linked+'曲にリンクしました。'+(originals.unmatched?' '+originals.unmatched+'件は一致する曲がなく、原本を保管しています。':''):'';
   if(status.kind==='applied')return '本人用の資料を取り込みました。'+originalText+(status.conflicts?'既存の内容と重なる資料は保留しています。':'');
   if(status.kind==='current')return (originals?.unmatched?'資料の受信は完了しましたが、曲とリンクできていない元Excelが残っています。':'本人用の資料は、この端末に反映済みです。')+originalText;
@@ -283,7 +284,7 @@
    else if(r.status!=='cancelled')root.alert(r.status==='current'?'登録済みです。':'追加できませんでした。録音・編集状況と受信欄をご確認ください。');};
   input.click();
  });
- function needsAccess(){return status.kind==='missing-token'||status.kind==='access'&&['HTTP_401','HTTP_403','HTTP_404'].includes(status.code)}
+ function needsAccess(){return resultDelivery.status==='pending'||resultDelivery.code==='RESULT_WRITER_UNAVAILABLE'||status.kind==='missing-token'||status.kind==='access'&&['HTTP_401','HTTP_403','HTTP_404'].includes(status.code)}
  function accessHTML(){return '<button class="chip sm" data-owner-access data-act="private-preparation-setup" '+(needsAccess()?'':'hidden')+'>本人用の受信設定</button>'}
  function settingsHTML(){
   if(S.recMode&&recordingInboxCanWrite())Promise.resolve().then(()=>{
@@ -314,17 +315,21 @@
   const tokenURL='https://github.com/settings/personal-access-tokens/new?name=utacheck-preparation-read&target_name=gogojoe312-max&contents=read&expires_in=90';
   dialog.innerHTML='<h3>本人用の接続設定</h3><button class="ghost" data-private-preparation-close>閉じる</button>'
    +'<p class="note">読み取り先：gogojoe312-max / shinkou-data</p>'
-   +'<p class="note"><a href="'+tokenURL+'" target="_blank" rel="noopener noreferrer">GitHubで読み取り用キーを作る</a></p>'
-   +'<p class="note">Repository access は「Only select repositories」で shinkou-data だけを選び、Contents は「Read-only」にしてください。</p>'
-   +'<label>読み取り用キー<input type="password" data-private-preparation-token autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="github_pat_…" style="display:block;width:100%;box-sizing:border-box"></label>'
+   +'<p class="note">Only select repositories で shinkou-data だけを選択。受信のみなら Contents は Read-only。</p>'
+   +'<label><input type="checkbox" data-owner-receipts> 保存・歌詞表示の結果を本人用の保存先に自動記録する</label>'
+   +'<p class="note">記録する場合は Contents を Read and write にします。この権限は保存先全体に及びます。アプリがこのキーで書くのは確認記録だけです。歌詞・音声・指摘本文は送りません。</p>'
+   +'<p><a data-owner-key href="'+tokenURL+'" target="_blank" rel="noopener noreferrer">GitHubで本人用キーを作る</a></p>'
+   +'<label>本人用キー<input type="password" data-private-preparation-token autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="github_pat_…" style="display:block;width:100%;box-sizing:border-box"></label>'
    +'<button class="ghost" data-act="private-preparation-connect">接続を確認して保存</button>'
    +'<p class="note" data-private-preparation-status role="status"></p>'
    +'<p class="note">キーはこの端末に保存します。メンバー配信の接続は保持します。</p>';
+  const consent=dialog.querySelector('[data-owner-receipts]');
+  consent.onchange=()=>{dialog.querySelector('[data-owner-key]').href=consent.checked?tokenURL.replace('contents=read','contents=write').replace('preparation-read','preparation-receipts'):tokenURL;};
   dialog.querySelector('[data-private-preparation-close]').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>{dialog.querySelector('[data-private-preparation-token]').value='';dialog.remove();});
   document.body.append(dialog);dialog.showModal();
  }
- async function connectReadCredential(candidate,isOpen=()=>true){
+ async function connectReadCredential(candidate,isOpen=()=>true,receipts=false){
   if(running)return {status:'busy'};
   const token=typeof candidate==='string'?candidate.trim():'';
   if(!validReadToken(token)){setStatus({kind:'invalid-read-token'});return {status:'invalid-read-token'};}
@@ -348,11 +353,12 @@
    if(!releaseGate)throw failure('DEFERRED');
    release=recordingInboxAdmitWriter();applying=true;
    const record={version:1,owner:config.owner,repo:config.repo,token};
+   if(receipts===true)Object.assign(record,{version:2,receipts:true});
    writeAttempted=true;
    await idbPut(credentialKey,record);
    const saved=await idbGet(credentialKey);
    if(JSON.stringify(saved)!==JSON.stringify(record))throw failure('CREDENTIAL_UNVERIFIED');
-   dedicatedToken=token;credentialLoaded=true;lastAttempt=0;
+   dedicatedToken=token;receiptAccess=record.version===2;credentialLoaded=true;lastAttempt=0;
    setStatus({kind:'connected'});return {status:'connected'};
   }catch(error){
    if(writeAttempted)connectionBlocked=true;
@@ -699,13 +705,14 @@
   return visible?'LIVE_RENDERED':'LIVE_SAVED';
  }
  async function reportResults(manifest,sourceSha,outcomes={}){
-  if(!root.PreparationResults||!S.ghToken)return;
+  if(!root.PreparationResults)return;
   // Separate the existing editor result credential from a device's read-only credential.
   // Always verify the account and private repository in PreparationResults.write.
-  const writer=S.ghToken;
+  const writer=resultWriter();
+  if(!writer){resultDelivery={status:'pending',code:'RESULT_WRITER_UNAVAILABLE'};refreshResults();return;}
   try{
    const startToken=sourceToken();
-   const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken&&S.ghToken===writer;
+   const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken&&resultWriter()===writer;
    if(!activeReport())return;
    const savedRaw=await loadRaw();if(!activeReport())return;
    const state=JSON.parse(savedRaw);
@@ -756,6 +763,10 @@
    resultDelivery=response;
    if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
+  refreshResults();
+ }
+ function refreshResults(){
+  document.querySelectorAll?.('[data-owner-access]').forEach(el=>{el.hidden=!needsAccess()});
   document.querySelectorAll?.('[data-preparation-result-status]').forEach(el=>el.textContent=resultText());
  }
  function resultText(){if(resultDelivery.code==='RESULT_WRITER_UNAVAILABLE')return '本人用の受領報告先が書き込み未設定です。端末の反映は外部から確認できません。';return resultDelivery.status==='confirmed'?'dotへの適用結果を保存・再読取で確認しました。':resultDelivery.status==='pending'?'dotへの結果送信は未確認です。次の受信確認時に再試行します（'+resultDelivery.code+'）。':'適用結果は受信後に非公開の保存先で確認します。';}
@@ -1087,6 +1098,7 @@
   if(connectionPending)return;
   const field=button.closest('[data-private-preparation-connection]')?.querySelector('[data-private-preparation-token]');
   const dialog=button.closest('[data-private-preparation-connection]');
+  const consent=dialog?.querySelector('[data-owner-receipts]')?.checked===true;
   const value=field?.value||'';if(field){field.value='';field.blur();}
   // Keep the candidate only in this short-lived closure while a click, scroll
   // or preceding save settles. Do not lose it to the automatic polling timer.
@@ -1098,7 +1110,7 @@
     setStatus({kind:'deferred',reason:reason||'saving'});setTimeout(()=>{void tryConnect(attempt+1);},180);return;
    }
    connectionPending=false;
-   try{const result=await connectReadCredential(value,()=>dialog.isConnected&&dialog.open);if(result.status==='connected')dialog.close();}finally{button.disabled=false;}
+   try{const result=await connectReadCredential(value,()=>dialog.isConnected&&dialog.open&&dialog.querySelector('[data-owner-receipts]').checked===consent,consent);if(result.status==='connected'){dialog.close();setTimeout(()=>void receive(true),250);}}finally{button.disabled=false;}
   };
   void tryConnect(0);
  },true);
