@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {checkRecLiveIsolation}=require('./rec-live-isolation-browser-helper.cjs');
 const {fixture,clone,digest}=require('./recording-preparation-fixture.cjs');
 async function checkRecordingPreparation(page,width,{screenshot}){
- const dedicated=width===390,token=dedicated?'github_pat_'+'q'.repeat(40):'qa-dot-private-connection';
+ const token='qa-direct-private-connection';
  const f=fixture(),reports=new Map(),calls=[];
  f.anchor.packet.plan.slots[2].name='乙（条件付き）';f.state.plan.slots[2].name='乙（条件付き）';f.update.before.slots[2].name='乙（条件付き）';
  f.anchor.sha256=digest(f.anchor.packet);f.state.privatePreparations[f.anchor.id].sha256=f.anchor.sha256;f.update.anchor.sha256=f.update.previous.sha256=f.anchor.sha256;f.operation.sha256=digest(f.update);
@@ -23,21 +23,12 @@ async function checkRecordingPreparation(page,width,{screenshot}){
   }else throw Error('Unexpected private preparation URL: '+url.pathname);
   await route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
  });
- await page.route('https://shinkou-secure.onrender.com/utacheck/results',async route=>{
-  assert.equal(dedicated,true);const request=route.request(),report=request.postDataJSON();assert.equal(request.method(),'POST');assert.equal(request.headers().authorization,'Bearer '+token);require('../preparation-results.js').validate(report);
-  const path='utacheck/results/'+report.clientId+'.json';calls.push({path:'/utacheck/results',method:'POST'});reports.set(path,report);
-  await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'confirmed',path,sequence:report.sequence})});
- });
  await page.clock.install({time:new Date('2026-10-26T00:00:00Z')});
- await page.evaluate(async({state,dedicated,token})=>{
-  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('shinkou',2);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-  await new Promise((resolve,reject)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put({settings:{sync:{on:true,owner:'gogojoe312-max',repo:'shinkou-data',path:'data.json',branch:'main',token:'qa-dot-private-connection'}}},'state');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();
-  S={...structuredClone(S0),...state,deviceId:S.deviceId,viewer:dedicated,recMode:true,rsongId:'dot-song',ghToken:''};
+ await page.evaluate(async({state,token})=>{
+  S={...structuredClone(S0),...state,deviceId:S.deviceId,viewer:false,recMode:true,rsongId:'dot-song',ghToken:token};
   recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;saveErr=false;
   Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,showRecovery:false,busy:false,importing:false,recArtistFilter:''});renderPointers.clear();scrollingUntil=0;render(true);save();await saveNow();if(saveErr)throw Error('seed save');
-  if(dedicated)await idbPut('private-preparation:read-credential:v1',{version:1,owner:'gogojoe312-max',repo:'shinkou-data',token});
- },{state:f.state,dedicated,token});
- if(dedicated){await page.reload();await page.waitForFunction(()=>normalStartupInitialized);await page.evaluate(()=>{S.viewer=false;recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};recordingInboxIntegration=setupRecordingInboxIntegration();startupRecoveryNetworkHold=true;Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,showRecovery:false,busy:false,importing:false,recArtistFilter:''});renderPointers.clear();scrollingUntil=0;render(true);});}
+ },{state:f.state,token});
  const preserved=await page.evaluate(()=>JSON.stringify({notes:S.notes,recs:S.recs,songs:S.songs,shows:S.shows,groups:S.groups,autoPub:S.autoPub,bkGistId:S.bkGistId,manual:S.rsongs[0].lines[1],intro:S.rsongs[0].intro,history:{...S.plan.slots[0],at:undefined,min:undefined,day:undefined,date:undefined}}));
  const receive=async()=>{
   await page.evaluate(()=>{document.activeElement?.blur();renderPointers.clear();scrollingUntil=0;U.recScheduleInputUntil=0;});
@@ -104,7 +95,6 @@ async function checkRecordingPreparation(page,width,{screenshot}){
  await page.locator('[data-act="planday"][data-id=""]').click();assert.deepEqual(await page.locator('.plan-day').allTextContents(),['12/31 · 合成会場','1/2 · 合成会場']);await page.locator('[data-act="planday"][data-id="12/31"]').click();assert.equal(await page.locator('.plan-row').count(),1);await page.locator('[data-act="planday"][data-id="1/2"]').click();assert.equal(await page.locator('.plan-row').count(),2);await screenshot(page,width,'dot-rec-moved-dates-across-year');
  await page.reload();await page.waitForFunction(()=>normalStartupInitialized);assert.equal(await page.evaluate(()=>S.recordingUpdateHeads['dot-session'].revision),3);assert.equal(await page.evaluate(()=>S.plan.slots.find(s=>s.id==='slot-1').recActualSchedule.date),'2026-10-27');
  const isolation=await checkRecLiveIsolation(page,width,{screenshot,receive,anchor:f.anchor,append:op=>{manifest.operations.push(op);manifest.revision='qa-dot-rec-only';sourceSha='f'.repeat(40);}});
- if(dedicated)assert.equal(calls.filter(c=>c.method==='PUT').length,0,'The read-only credential only proves ownership to the server');
- return {...isolation,dotRecResultCredentialMode:dedicated?'read-only-source-owner-relay':'saved-progress-private-writer',dotRecVersionedScheduleAndLyrics:true,dotRecDateOrderTimesBreaksExactScreen:true,dotRecPreservedManualNotesMediaAndPublicSharing:true,dotRecRealReceiveSaveReload:true,dotRecPrivateResultSaveAndReread:true,dotRecConflictsHeldAndReported:true,dotRecDuplicateNoExtraWrites:true,dotRecHeldCorrectionAppliedAndReloaded:true,dotRecPrecommitInterruptionRetriesSafely:true,dotRecCrossYearDateControlsAndHistory:true};
+ return {...isolation,dotRecResultCredentialMode:'direct-private-writer',dotRecVersionedScheduleAndLyrics:true,dotRecDateOrderTimesBreaksExactScreen:true,dotRecPreservedManualNotesMediaAndPublicSharing:true,dotRecRealReceiveSaveReload:true,dotRecPrivateResultSaveAndReread:true,dotRecConflictsHeldAndReported:true,dotRecDuplicateNoExtraWrites:true,dotRecHeldCorrectionAppliedAndReloaded:true,dotRecPrecommitInterruptionRetriesSafely:true,dotRecCrossYearDateControlsAndHistory:true};
 }
 module.exports={checkRecordingPreparation};

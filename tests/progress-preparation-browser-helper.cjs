@@ -15,9 +15,9 @@ async function checkProgressPreparation(page,{manifest=null,relay=false,automati
    document.querySelector('#app > .scroll')?.dispatchEvent(new Event('scroll',{bubbles:true}));
    interaction.pointerHeld=renderPointers.has(701);
   };
-  if(!relay||progressRelay){const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('shinkou',2);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
-  await new Promise((resolve,reject)=>{const tx=db.transaction('kv','readwrite');tx.objectStore('kv').put({settings:{sync:{on:true,owner:'gogojoe312-max',repo:'shinkou-data',path:'data.json',branch:'main',token}}},'state');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);});db.close();}
-  document.activeElement?.blur();saveErr=false;S.viewer=false;S.recMode=true;S.ghToken=progressRelay?'':oldToken;
+  if(window.ProgressPreparationSource||window.PreparationRelaySource)throw Error("Legacy integration still loaded");
+  const direct=window.PrivatePreparationSource;
+  document.activeElement?.blur();saveErr=false;S.viewer=false;S.recMode=true;S.ghToken=oldToken;
   recordingInboxProfileRequired=true;recordingInboxOwner={canWrite:true};recordingInboxIntegration=setupRecordingInboxIntegration();
   startupRecoveryNetworkHold=true;
   Object.assign(U,{view:'setup',menu:null,sheet:null,picker:false,showRecovery:false,busy:false,importing:false,recArtistFilter:progressRelay?'OCHA NORMA':'歌手A'});
@@ -40,35 +40,29 @@ async function checkProgressPreparation(page,{manifest=null,relay=false,automati
   const encoded=btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''));
   window.fetch=async(url,options={})=>{
    const u=new URL(url,location.href);
-   if(u.href==='https://shinkou-secure.onrender.com/utacheck/results'){
-    if(options.method!=='POST'||options.headers?.Authorization!=='Bearer '+(progressRelay?token:oldToken))throw Error('Result relay must keep the same configured login');
-    const report=JSON.parse(options.body);if(report.app!=='utacheck-preparation-results'||JSON.stringify(report).includes('qa-progress-token'))throw Error('Invalid private result body');
-    if((automaticInteraction||concurrentReceive)&&PrivatePreparationUI.getStatus().kind==='applied'){interaction.resultWaitInjected=true;await new Promise(resolve=>setTimeout(resolve,400));}
-    return new Response(JSON.stringify({status:'pending',code:'RESULT_WRITER_UNAVAILABLE'}),{status:503,headers:{'Content-Type':'application/json'}});
-   }
-   if((relay||progressRelay)&&u.href==='https://shinkou-secure.onrender.com/utacheck/prepared'){
-    if(options.headers?.Authorization!=='Bearer '+(progressRelay?token:oldToken))throw Error('Relay must use the existing login');
-    reads.push({path:u.pathname,relay:true});interruptFirstResponse();
-    if(slowRelay&&!window.__qaSlowRelayStarted){
-     window.__qaSlowRelayStarted=true;
-     await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{options.signal.removeEventListener('abort',abort);resolve();},slowRelay==='timeout'?120000:35000);const abort=()=>{clearTimeout(timer);reject(new DOMException('aborted','AbortError'));};options.signal.addEventListener('abort',abort,{once:true});});
-    }
-    return new Response(JSON.stringify({status:'ready',manifest,sourceSha:'a'.repeat(40),sourcePath:'utacheck/prepared.json'}),{headers:{'Content-Type':'application/json'}});
-   }
+   if(u.origin==='https://shinkou-secure.onrender.com')throw Error('Unexpected progress connection');
    if(u.origin!=='https://api.github.com')return oldFetch(url,options);
-   const allowed=options.headers?.Authorization==='Bearer '+token;
+   const allowed=options.headers?.Authorization==='Bearer '+oldToken;
    reads.push({path:u.pathname,progress:allowed});
    if((automaticInteraction||concurrentReceive)&&PrivatePreparationUI.getStatus().kind==='applied'&&u.pathname==='/repos/gogojoe312-max/shinkou-data'){interaction.resultWaitInjected=true;await new Promise(resolve=>setTimeout(resolve,400));}
    let body,status=200;
    if(u.pathname==='/user')body={login:'gogojoe312-max'};
-   else if(!allowed||progressRelay){body={message:'Not Found'};status=404;}
+   else if(!allowed){body={message:'Not Found'};status=404;}
    else if(u.pathname==='/repos/gogojoe312-max/shinkou-data')body={private:true,full_name:'gogojoe312-max/shinkou-data',owner:{login:'gogojoe312-max'}};
    else if(u.pathname==='/repos/gogojoe312-max/shinkou-data/contents/utacheck/prepared.json'){interruptFirstResponse();body={type:'file',path:'utacheck/prepared.json',name:'prepared.json',sha:'a'.repeat(40),encoding:'base64',size:bytes.length,content:encoded};}
    else throw Error('Unexpected preparation endpoint');
    return new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json'}});
   };
   try{
-   const legacy=await PrivatePreparationSource.read({owner:'gogojoe312-max',repo:'shinkou-data',token:oldToken});
+   const legacy=await PrivatePreparationSource.read({owner:'gogojoe312-max',repo:'shinkou-data',token});
+   window.PrivatePreparationSource={read:async options=>{
+    if(slowRelay&&!window.__qaSlowRelayStarted){
+     window.__qaSlowRelayStarted=true;
+     options.onProgress?.({phase:'slow'});
+     await new Promise(r=>setTimeout(r,slowRelay==='timeout'?90000:35000));
+    }
+    return direct.read(options);
+   }};
    save();await saveNow();
    await waitUntil(()=>!renderPointers.size&&Date.now()>=scrollingUntil&&!saving,'The previous UI interaction did not settle');
    render(true);
@@ -128,7 +122,7 @@ async function checkProgressPreparation(page,{manifest=null,relay=false,automati
     obsoleteControls:document.querySelectorAll('[data-act="private-preparation-check"],[data-act="private-preparation-setup"]').length,
     credentialLeaked:JSON.stringify(S).includes(token)||JSON.stringify(backupState()).includes(token)||document.documentElement.outerHTML.includes(token),
     status:PrivatePreparationUI.getStatus(),visibleArtist:!!added&&document.getElementById('app').textContent.includes(added.recArtist||added.artist)};
-  }finally{window.fetch=oldFetch;}
+  }finally{window.fetch=oldFetch;window.PrivatePreparationSource=direct;}
  },{supplied:manifest,relay,automaticInteraction,progressRelay,slowRelay,concurrentReceive});
  assert.equal(result.legacy.code,'HTTP_404');assert.equal(result.legacy.stage,'repository');
  assert.equal(result.received.status,'applied',JSON.stringify(result.status));assert.equal(result.saved,true);assert.equal(result.receipt,true);
@@ -140,20 +134,9 @@ async function checkProgressPreparation(page,{manifest=null,relay=false,automati
   for(const key of ['injected','pointerHeld','beforeReleaseAbsent','released','editingPreserved','recordingPreserved','resultWaitInjected','resultDeliveryFinished'])assert.equal(result.interaction[key],true,key);
   assert(result.interaction.resumeMs<5000);
  }
- if(relay||progressRelay){assert(result.reads.filter(r=>r.relay).length>=2);if(!progressRelay)assert(!result.reads.some(r=>r.progress));}
- else{
-  // The owner REC login is tried first. This fixture denies it at repository
-  // metadata, so only the connected fallback can ever read actual content.
-  const requests=result.reads.slice(2);
-  const repo='/repos/gogojoe312-max/shinkou-data';
-  assert.deepEqual(requests.slice(0,2).map(r=>[r.path,r.progress]),[['/user',false],[repo,false]]);
-  assert(requests.filter(r=>r.progress).length>=6);
-  assert(requests.some(r=>r.path===repo+'/contents/utacheck/prepared.json'&&r.progress));
-  for(let i=0;i<requests.length;i++)if(!requests[i].progress){
-   assert.equal(requests[i].path,'/user');
-   assert.deepEqual(requests[i+1],{path:repo,progress:false});i++;
-  }
- }
+ const requests=result.reads.slice(2);
+ assert(requests.length>=3&&requests.every(r=>r.progress&&!r.relay));
+ assert(requests.some(r=>r.path.endsWith('/contents/utacheck/prepared.json')));
  return result;
 }
 module.exports={checkProgressPreparation};
