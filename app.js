@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.120";
+const APP_VER = "16.41.58.121";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1737,23 +1737,33 @@ function liveGroups() {
     return rank(a) - rank(b);
   });
 }
-// Only private v1 additions have a showId on their verified LIVE receipt.
-// This family is for owner navigation only. Keep the original group per show
-// for rosters, imports, delivery, and the device's saved selection.
+// Owner navigation only. A manual import may lack receipts, and editing
+// delivery must not split the concert filter. Never rewrite the groups.
 function ownerConcertGroupIds() {
   const ids = new Set();
-  if (VIEW() || !S.privatePreparations) return ids;
+  if (VIEW()) return ids;
+  const eligible = new Set();
+  for (const g of S.groups) {
+    if (g.recordingOnly) continue;
+    const name = String(g.name || "").normalize("NFKC").trim();
+    if (/^(?:ハロコン|冬ハロ27(?:\s.*)?|冬ハロ\d{2}.*route\s*[xy])$/i.test(name)) ids.add(g.id);
+    else if (g.nopub === true && !g.gistId && !g.src && /^冬ハロ\d/.test(name)) eligible.add(g.id);
+  }
+  if (!eligible.size || !S.privatePreparations) return ids;
   const received = new Set(Object.values(S.privatePreparations)
     .filter(r => r?.type === "live-addition" && r.showId && /^[a-f0-9]{64}$/.test(r.sha256))
     .map(r => r.showId));
   if (!received.size) return ids;
-  const eligible = new Set(S.groups.filter(g => g.nopub === true && !g.recordingOnly && !g.gistId && !g.src
-    && /^(?:冬ハロ\d|ハロコン$)/.test(String(g.name || "").normalize("NFKC").trim())).map(g => g.id));
   for (const sw of S.shows) {
     if (received.has(sw.id) && eligible.has(sw.groupId) && sw.nopub === true && !sw.hidden && !sw.archive && !sw.archived
         && !recoveryMaterialShow(sw)) ids.add(sw.groupId);
   }
   return ids;
+}
+function ownerConcertShow(sw, ids) {
+  // Imported show and group share a stem even after a group reassignment.
+  return ids.has(sw.groupId) || (typeof sw.id === "string" && sw.id.endsWith("-show")
+    && ids.has(sw.id.slice(0, -5) + "-group"));
 }
 function liveArtistFilterButtons() {
   const concerts = ownerConcertGroupIds();
@@ -1917,7 +1927,7 @@ function restoreViewSelection(previousShowId = S.showId, initial = false) {
   const fallback = available.find(sw => sw.id === S.showId) || available[0];
   S.showId = (selected || fallback || {}).id || "";
   const concerts = initial && selected && U.showFilter && !VIEW() ? ownerConcertGroupIds() : null;
-  if (initial && !(concerts?.has(U.showFilter) && concerts.has(selected.groupId))) {
+  if (initial && !(concerts?.has(U.showFilter) && ownerConcertShow(selected, concerts))) {
     const latest = latestPerformance(VIEW() ? S.groupId : U.showFilter || (selected && showDeliveryGroupId(selected)) || S.groupId);
     if (latest) { S.showId = latest.id; if (VIEW()) U.allShows = false; }
   }
@@ -2080,14 +2090,15 @@ function showsFor() {
   if (gid === "__unassigned__") return regular.filter(sw => sw.deliveryMode !== "song" && !showDeliveryGroupId(sw));
   if (!gid || !liveIds.has(gid)) return regular;
   const concerts = ownerConcertGroupIds();
-  const matches = concerts.has(gid) ? id => concerts.has(id) : id => id === gid;
+  const concert = concerts.has(gid);
+  const matches = concert ? id => concerts.has(id) : id => id === gid;
   return regular.filter(sw => showGroupIds(sw).some(matches)
-    || (sw.deliveryMode === "song" && matches(sw.groupId)));
+    || (concert ? ownerConcertShow(sw, concerts) : sw.deliveryMode === "song" && sw.groupId === gid));
 }
-function latestPerformance(groupId) {
+function latestPerformance(groupId, pool = showsNewestFirst()) {
   // Received shows can retain the editor's old group/archive metadata. Their
   // already received songs, scoped to this source, define viewer navigation.
-  const list = showsNewestFirst().filter(sw => !sw.hidden && (VIEW()
+  const list = pool.filter(sw => !sw.hidden && (VIEW()
     ? S.songs.some(so => so.showId === sw.id && (!groupId || !so.groupId || so.groupId === groupId))
     : !recoveryMaterialShow(sw) && (!groupId || showGroupIds(sw).includes(groupId) || sw.deliveryMode === "song" && sw.groupId === groupId)));
   const actual = list.filter(sw => !/リハ|通し|ゲネ|rehearsal|(?:^|\s)(?:GP|RH)(?:\s|$)/i.test(sw.name || ""));
@@ -2098,9 +2109,9 @@ function setShowFilter(id) {
   const previous = U.showFilter;
   U.showFilter = id === "__unassigned__" || id === "__archive__" && !VIEW() || liveGroups().some(g => g.id === id) ? id : "";
   if (id && id !== previous && liveGroups().some(g => g.id === id)) {
-    const concerts = ownerConcertGroupIds();
-    const latest = concerts.has(id) && concerts.has(S.shows.find(sw => sw.id === S.showId)?.groupId)
-      ? null : latestPerformance(id);
+    const concerts = ownerConcertGroupIds().has(id) ? showsFor() : null;
+    const latest = !concerts ? latestPerformance(id)
+      : concerts.some(sw => sw.id === S.showId) ? null : latestPerformance("", concerts);
     if (latest) { S.showId = latest.id; U.songIdx = 0; syncShowGroup(); }
   }
   // Browsing never changes the current performance or its publication destination.

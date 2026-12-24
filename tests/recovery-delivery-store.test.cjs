@@ -407,3 +407,34 @@ test('owner private LIVE appends keep legacy slots while unrelated recovery rema
  const bad=fixture({nextStateRaw:JSON.stringify({old:'x'.repeat(21*1024*1024)})});
  rejected(await API.commit({...bad.options,...opts,remoteCopies:[{gistId:gistA,raw:'{}'}]}),'candidate-invalid');
 });
+
+test('owner workbook preparation keeps a large editor and legacy slots only on an explicit local write', async () => {
+  const old = { txt: JSON.stringify(state()) };
+  const slots = [old, { seq: 5, txt: JSON.stringify(state({ v: 2 })) }];
+  const raw = JSON.stringify(state({ privatePreparations: {}, retained: 'x'.repeat(21*1024*1024) }));
+  const opts = { localPreparationEdit: true, allowMissingHold: true, remoteCopies: [] };
+  const guarded = fixture({ options: opts });
+  for (const excluded of [
+    { localPreparationEdit: false }, { localPreparationEdit: 1 }, { allowMissingHold: false },
+    { remoteCopies: [{ gistId: gistA, raw: '{}' }] }
+  ]) {
+    rejected(await API.commit({ ...guarded.options, nextStateRaw: raw, ...excluded }), 'candidate-invalid');
+  }
+  assert.deepEqual(writes(guarded), []);
+  const f = fixture({ slots, noHold: true, options: { ...opts, expectedHoldRaw: undefined } });
+  const result = await API.commit({ ...f.options, nextStateRaw: raw });
+  assert.equal(result.status, 'committed');
+  assert.equal(result.seq, 6);
+  assert.equal(f.idb.record('state:0').txt, raw);
+  assert.deepEqual(f.idb.record(API.PREFIX + 'slots:' + sha(f.options.expectedSlotsRaw)), slots);
+  f.safe(result);
+  for (const [other, reason] of [
+    [[old, { seq: 0, txt: '{}' }], 'storage-changed'],
+    [[{ ...old, seq: -1 }, undefined], 'storage-read'],
+    [[{ ...old, seq: null }, undefined], 'storage-read']
+  ]) {
+    const g = fixture({ slots: other, options: opts });
+    rejected(await g.commit(), reason);
+    assert.deepEqual(g.idb.snapshot(), g.before);
+  }
+});

@@ -589,3 +589,41 @@ test('opted-in owner connection confirms a saved receipt without relying on the 
  assert(!f.run('JSON.stringify(S)').includes(READ_TOKEN));
  assert.equal(f.c.PrivatePreparationUI.getResultStatus().status,'confirmed');
 });
+
+test('previously imported live material reports separately from a rejected workbook save, with no repeat write',async()=>{
+ const calls=[],f=await setup({store:{commit:async opts=>{
+  calls.push(opts.localPreparationEdit);
+  return {status:'rejected',reason:'storage-read',committed:false};
+ }}});
+ const packet={app:'utacheck-live-addition',version:1,group:{id:'test-group',name:'Test',nopub:true},
+  show:{id:'test-show',name:'Synthetic'},members:[],songs:[{id:'test-song',title:'Test',lines:[{t:'Private synthetic words',parts:[]}],roster:[]}]};
+ const op={id:'saved-op',type:'live-addition',packet,sha256:await Preparation.digest(packet,webcrypto)};
+ const state=Preparation.apply(clone(f.run('S')),op).state;
+ state.shows.at(-1).name='Renamed';
+ f.c.fixtureState=state;f.run("Object.assign(S,fixtureState);U.view='setup'");
+ f.idb.replace('state:0',{seq:2,at:1,txt:f.run('JSON.stringify(packState(S))')});
+ f.manifest.operations=[await originalOperation(),op];
+ prepareOriginalFixture(f);
+ const writes=[];
+ f.c.PreparationResults={...require('../preparation-results.js'),write:async({report})=>{
+  writes.push(clone(report));return {status:'confirmed',sequence:report.sequence};
+ }};
+ const result=await f.c.PrivatePreparationUI.receive(true);
+ assert.deepEqual(calls,[true]);
+ assert.equal(result.code,'EDITOR_STORAGE_READ');
+ assert.equal(writes.length,2);
+ assert.equal(writes[0].operations[1].code,'LIVE_SAVED');
+ assert.equal(writes[1].operations[0].code,'EDITOR_STORAGE_READ');
+ assert.equal(writes[1].operations[1].code,'LIVE_SAVED');
+ assert(!JSON.stringify(writes).includes('Private synthetic words'));
+ assert.match(f.c.PrivatePreparationUI.settingsHTML(),/元Excelの更新を保留中/);
+ assert.match(f.c.PrivatePreparationUI.settingsHTML(),/本人用公演の保存 1\/1件/);
+ await f.c.PrivatePreparationUI.receive(true);
+ assert.equal(writes.length,2);
+ assert.equal(f.run("S.shows.at(-1).name"),'Renamed');
+ f.run("S.songs.at(-1).lines[0].t='Owner edit'");
+ f.idb.replace('state:1',{seq:3,at:2,txt:f.run('JSON.stringify(packState(S))')});
+ await f.c.PrivatePreparationUI.receive(true);
+ assert.equal(writes.at(-1).operations[1].code,'LIVE_MISSING_OR_CHANGED');
+ assert.equal(writes.at(-1).operations[1].status,'held');
+});

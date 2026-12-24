@@ -78,7 +78,7 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
         const packet = {app:'utacheck-live-addition',version:1,
           group:{id:id+'-group',name:key==='Z'?'ハロコン':'冬ハロ99 合成組'+key,nopub:true},
           show:{id,name:'合成公演'+key},members:[{id:member,name:'合成'+key}],
-          songs:Array.from({length:key==='Z'?1:27}, (_,i) => ({
+          songs:Array.from({length:key==='Z'?13:27}, (_,i) => ({
             id:id+'-song-'+i,title:'合成曲'+key+(i+1),roster:[member],
             lines:[{t:'合成歌詞'+key+(i+1),label:'合成'+key,parts:[member]}]
           }))};
@@ -158,10 +158,11 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
       const buttons = panel.locator('[data-act="showfilter"]');
       const concert = buttons.filter({hasText:/^ハロコン$/});
       assert.equal(await concert.count(),1);
-      assert.equal(await buttons.filter({hasText:/冬ハロ99 合成組/}).count(),0);
+      assert.equal(await buttons.filter({hasText:/冬ハロ99 合成組|冬ハロ27/}).count(),0);
       assert.equal(await buttons.filter({hasText:'冬ハロ99 合成旧組'}).count(),1);
       await concert.click();
       const rows = panel.locator('[data-act="'+action+'"]');
+      await rows.nth(keys.length).waitFor({state:'detached',timeout:5000});
       assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(n=>n.dataset.id).sort()),keys.map(k=>'qa-owner-'+k));
       for (const row of await rows.all()) assert(await row.isVisible());
     }
@@ -252,7 +253,59 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
     await dialog.waitFor({state:'detached'});
     await page.locator('[data-owner-access]:visible').first().click();
     assert.equal(await field.inputValue(),'');
-    await page.locator('[data-private-preparation-close]').click();
+    // These existing shows have been renamed, moved, and given per-song
+    // destinations. The imported content still matches, even in a legacy save.
+    await page.setViewportSize({width:390,height:844});
+    await page.evaluate(async raw=>{
+      recordingInboxProfileRequired=true;
+      recordingInboxOwner={canWrite:true};
+      recordingInboxIntegration=setupRecordingInboxIntegration();
+      startupRecoveryNetworkHold=true;
+      const manifest=JSON.parse(raw.pair);
+      manifest.operations.push(...JSON.parse(raw.later).operations);
+      for(const k of ['X','Y','Z']){
+        const id='qa-owner-'+k, g=S.groups.find(g=>g.id===id+'-group');
+        const sw=S.shows.find(s=>s.id===id);
+        if(k!=='Z')g.name='冬ハロ27 合成 Route '+k;
+        sw.name=k==='Z'?'12/23 リハ':'Route '+k;
+        sw.folder='27Hello 合成';sw.deliveryMode='song';delete sw.nopub;
+        delete S.privatePreparations[id+'-op'].showId;
+      }
+      for(let i=0;i<73;i++)S.notes.push({id:'qa-feedback-'+i,showId:'qa-owner-Z',songId:'qa-owner-Z-song-'+(i%4),
+        lineIdx:0,memberIds:['qa-owner-Z-member'],tags:[],memo:'Private rehearsal '+i});
+      const line=S.songs.find(s=>s.id==='qa-owner-X-song-0').lines[0];
+      const label=line.label;delete line.label;line.label=label;
+      save();await saveNow();
+      window.qaReports=[];
+      window.PrivatePreparationSource={read:async()=>({status:'ready',manifest,sourceSha:'a'.repeat(40)})};
+      window.PreparationResults={...PreparationResults,write:async({report})=>{
+        PreparationResults.validate(report);qaReports.push(report);
+        return {status:'confirmed',sequence:report.sequence};
+      }};
+    },raw);
+    await opt.check();
+    await field.fill(fake);
+    await submit.click();
+    await dialog.waitFor({state:'detached',timeout:16000});
+    await page.waitForFunction(()=>qaReports.length&&!PrivatePreparationUI.isReceiving(),null,{timeout:30000});
+    assert.deepEqual(await page.evaluate(()=>qaReports.at(-1).operations.map(o=>o.code)),Array(3).fill('LIVE_SAVED'));
+    await page.evaluate(()=>{U.view='setup';U.showFilter='';U.sheet=null;U.menu=null;render(true);});
+    await checkArtist(settings,'useshow',['X','Y','Z']);
+    await settings.locator('[data-act="useshow"][data-id="qa-owner-X"]').click();
+    await page.waitForFunction(()=>qaReports.at(-1).operations[0].code==='LIVE_RENDERED',null,{timeout:30000});
+    assert(await page.evaluate(()=>!JSON.stringify(qaReports).includes('Private rehearsal')&&!JSON.stringify(qaReports).includes('合成歌詞')&&!JSON.stringify(qaReports).includes('Z'.repeat(45))));
+    await page.waitForFunction(()=>!saving&&!saveDirty);
+    await page.reload();
+    await page.waitForFunction(()=>normalStartupInitialized&&!saving);
+    await page.evaluate(()=>{
+      U.view='setup';U.showFilter='';U.sheet=null;U.menu=null;render(true);
+    });
+    await checkArtist(settings,'useshow',['X','Y','Z']);
+    await screenshot(page,390,'owner-concert-restored');
+    await settings.locator('[data-act="useshow"][data-id="qa-owner-X"]').click();
+    await page.locator('[data-lyric-line] .txt').filter({hasText:'合成歌詞X1'}).first().waitFor();
+    assert(await page.evaluate(()=>S.notes.some(n=>n.id==='qa-earlier-note')&&S.shows.filter(s=>s.folder==='27Hello 合成').length===3&&
+      S.songs.filter(s=>s.showId==='qa-owner-Z').length===13&&S.notes.filter(n=>n.showId==='qa-owner-Z').length===73));
     assert.deepEqual(errors, []);
     return {largeOwnerLiveReload:true,ownerFilePreview:true,ownerConcertFilter:true,ownerConnectionVisible:true};
   } finally {
