@@ -271,7 +271,6 @@
  }
  function setStatus(value){
   status=value;
-  document.querySelectorAll?.('[data-owner-access]').forEach(el=>{el.hidden=!needsAccess()});
   document.querySelectorAll?.('[data-private-preparation-status]').forEach(el=>el.textContent=statusText());
  }
  document.addEventListener('click',e=>{
@@ -284,8 +283,7 @@
    else if(r.status!=='cancelled')root.alert(r.status==='current'?'登録済みです。':'追加できませんでした。録音・編集状況と受信欄をご確認ください。');};
   input.click();
  });
- function needsAccess(){return resultDelivery.status==='pending'||resultDelivery.code==='RESULT_WRITER_UNAVAILABLE'||status.kind==='missing-token'||status.kind==='access'&&['HTTP_401','HTTP_403','HTTP_404'].includes(status.code)}
- function accessHTML(){return '<button class="chip sm" data-owner-access data-act="private-preparation-setup" '+(needsAccess()?'':'hidden')+'>本人用の受信設定</button>'}
+ function accessHTML(){return '<button class="chip sm" data-owner-access data-act="private-preparation-setup">本人用の受信設定</button>'}
  function settingsHTML(){
   if(S.recMode&&recordingInboxCanWrite())Promise.resolve().then(()=>{
    const panel=document.querySelector?.('[data-settings-panel="rec-materials"]');
@@ -311,22 +309,63 @@
   if(document.querySelector('[data-private-preparation-connection]'))return;
   const dialog=document.createElement('dialog');
   dialog.setAttribute('data-private-preparation-connection','');dialog.setAttribute('aria-label','本人用の接続設定');
-  dialog.style.cssText='width:440px;max-width:calc(100vw - 24px);box-sizing:border-box;max-height:90dvh;overflow:auto;background:#1e1f23;color:#eee;border:1px solid #40434b;border-radius:18px;padding:20px;';
   const tokenURL='https://github.com/settings/personal-access-tokens/new?name=utacheck-preparation-read&target_name=gogojoe312-max&contents=read&expires_in=90';
-  dialog.innerHTML='<h3>本人用の接続設定</h3><button class="ghost" data-private-preparation-close>閉じる</button>'
-   +'<p class="note">読み取り先：gogojoe312-max / shinkou-data</p>'
-   +'<p class="note">Only select repositories で shinkou-data だけを選択。受信のみなら Contents は Read-only。</p>'
-   +'<label><input type="checkbox" data-owner-receipts> 保存・歌詞表示の結果を本人用の保存先に自動記録する</label>'
-   +'<p class="note">記録する場合は Contents を Read and write にします。この権限は保存先全体に及びます。アプリがこのキーで書くのは確認記録だけです。歌詞・音声・指摘本文は送りません。</p>'
-   +'<p><a data-owner-key href="'+tokenURL+'" target="_blank" rel="noopener noreferrer">GitHubで本人用キーを作る</a></p>'
-   +'<label>本人用キー<input type="password" data-private-preparation-token autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="github_pat_…" style="display:block;width:100%;box-sizing:border-box"></label>'
-   +'<button class="ghost" data-act="private-preparation-connect">接続を確認して保存</button>'
-   +'<p class="note" data-private-preparation-status role="status"></p>'
-   +'<p class="note">キーはこの端末に保存します。メンバー配信の接続は保持します。</p>';
-  const consent=dialog.querySelector('[data-owner-receipts]');
-  consent.onchange=()=>{dialog.querySelector('[data-owner-key]').href=consent.checked?tokenURL.replace('contents=read','contents=write').replace('preparation-read','preparation-receipts'):tokenURL;};
+  dialog.innerHTML=`
+    <header><h2>本人用の受信設定</h2><button type="button" data-private-preparation-close>閉じる</button></header>
+    <div class="owner-setup-body">
+      <label class="owner-option"><input type="checkbox" data-owner-receipts>
+        <span><b>自動記録</b><small>資料の保存と歌詞の表示を本人用の保存先に報告します。</small></span></label>
+      <h3>1　GitHubでキーを作成</h3>
+      <p>「Only select repositories」で <strong>shinkou-data</strong> だけを選択してください。</p>
+      <p data-owner-permission></p>
+      <div class="owner-links"><a data-owner-key target="_blank" rel="noopener noreferrer">GitHubを開く ↗</a>
+        <button type="button" data-copy-owner-link>URLをコピー</button></div>
+      <p data-copy-status role="status"></p>
+      <label class="owner-input"><b>2　本人用キーを貼り付け</b>
+        <input type="password" class="field" data-private-preparation-token autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" placeholder="ここに貼り付け"></label>
+      <p>キーはこの端末に保存します。チャットには送らないでください。</p>
+      <button type="button" class="primary" data-act="private-preparation-connect">接続を確認して保存</button>
+      <p data-connection-message role="status"></p>
+    </div>`;
+  const consent=dialog.querySelector('[data-owner-receipts]'),link=dialog.querySelector('[data-owner-key]');
+  const field=dialog.querySelector('[data-private-preparation-token]'),copyStatus=dialog.querySelector('[data-copy-status]');
+  const message=dialog.querySelector('[data-connection-message]');
+  const body=dialog.querySelector('.owner-setup-body');
+  const connect=dialog.querySelector('[data-act="private-preparation-connect"]');
+  consent.checked=receiptAccess;
+  consent.onchange=()=>{
+   link.href=consent.checked?tokenURL.replace('contents=read','contents=write').replace('preparation-read','preparation-receipts'):tokenURL;
+   dialog.querySelector('[data-owner-permission]').textContent=consent.checked
+    ?'Contents は Read and write。保存先全体に書き込み権限が付きます。このキーで書くのは確認記録だけです。'
+    :'受信のみの場合は Contents を Read-only にします。';
+   copyStatus.textContent='';message.textContent='';
+  };
+  consent.onchange();
+  dialog.querySelector('[data-copy-owner-link]').onclick=async()=>{
+   const url=link.href;
+   try{
+    await navigator.clipboard.writeText(url);
+    if(link.href===url)copyStatus.textContent='作成ページのURLをコピーしました。Safariに貼り付けてください。';
+   }catch(_){if(link.href===url)copyStatus.textContent='「GitHubを開く」を長押ししてリンクをコピーしてください。';}
+  };
+  field.oninput=()=>{message.textContent='';};
+  field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();connect.click();}};
+  const reveal=()=>{
+   if(document.activeElement!==field||!dialog.open)return;
+   const box=body.getBoundingClientRect(),input=field.getBoundingClientRect();
+   const delta=Math.min(input.top-box.top-8,connect.getBoundingClientRect().bottom-box.bottom+8);
+   if(input.top<box.top||delta>0)body.scrollTop+=delta;
+  };
+  const schedule=()=>requestAnimationFrame(reveal);
+  field.addEventListener('focus',schedule);
+  window.visualViewport?.addEventListener('resize',schedule);
+  window.addEventListener('resize',schedule);
   dialog.querySelector('[data-private-preparation-close]').onclick=()=>dialog.close();
-  dialog.addEventListener('close',()=>{dialog.querySelector('[data-private-preparation-token]').value='';dialog.remove();});
+  dialog.addEventListener('close',()=>{
+   window.visualViewport?.removeEventListener('resize',schedule);
+   window.removeEventListener('resize',schedule);
+   field.value='';dialog.remove();
+  });
   document.body.append(dialog);dialog.showModal();
  }
  async function connectReadCredential(candidate,isOpen=()=>true,receipts=false){
@@ -766,7 +805,6 @@
   refreshResults();
  }
  function refreshResults(){
-  document.querySelectorAll?.('[data-owner-access]').forEach(el=>{el.hidden=!needsAccess()});
   document.querySelectorAll?.('[data-preparation-result-status]').forEach(el=>el.textContent=resultText());
  }
  function resultText(){if(resultDelivery.code==='RESULT_WRITER_UNAVAILABLE')return '本人用の受領報告先が書き込み未設定です。端末の反映は外部から確認できません。';return resultDelivery.status==='confirmed'?'dotへの適用結果を保存・再読取で確認しました。':resultDelivery.status==='pending'?'dotへの結果送信は未確認です。次の受信確認時に再試行します（'+resultDelivery.code+'）。':'適用結果は受信後に非公開の保存先で確認します。';}
@@ -1092,27 +1130,38 @@
  document.addEventListener('click',event=>{if(!event.target.closest?.('[data-act="private-preparation-check"]'))return;event.preventDefault();event.stopImmediatePropagation();void receive(true);},true);
  document.addEventListener('click',event=>{if(!event.target.closest?.('[data-act="private-preparation-file"]'))return;event.preventDefault();event.stopImmediatePropagation();chooseFile();},true);
  document.addEventListener('click',event=>{if(!event.target.closest?.('[data-act="private-preparation-setup"]'))return;event.preventDefault();event.stopImmediatePropagation();openConnection();},true);
- document.addEventListener('click',event=>{
+ document.addEventListener('click',async event=>{
   const button=event.target.closest?.('[data-act="private-preparation-connect"]');if(!button)return;
   event.preventDefault();event.stopImmediatePropagation();
   if(connectionPending)return;
-  const field=button.closest('[data-private-preparation-connection]')?.querySelector('[data-private-preparation-token]');
   const dialog=button.closest('[data-private-preparation-connection]');
-  const consent=dialog?.querySelector('[data-owner-receipts]')?.checked===true;
-  const value=field?.value||'';if(field){field.value='';field.blur();}
-  // Keep the candidate only in this short-lived closure while a click, scroll
-  // or preceding save settles. Do not lose it to the automatic polling timer.
-  connectionPending=true;button.disabled=true;
-  const tryConnect=async attempt=>{
-   if(!dialog?.isConnected||!dialog.open){connectionPending=false;return;}
-   const reason=waitingReason();
-   if((running||reason)&&attempt<60&&!['readonly','connection','startup','preview'].includes(reason)){
-    setStatus({kind:'deferred',reason:reason||'saving'});setTimeout(()=>{void tryConnect(attempt+1);},180);return;
+  if(!dialog?.open)return;
+  const field=dialog.querySelector('[data-private-preparation-token]'),option=dialog.querySelector('[data-owner-receipts]');
+  const message=dialog.querySelector('[data-connection-message]');
+  const show=text=>{message.textContent=text;message.scrollIntoView({block:'nearest'});};
+  if(!validReadToken(field.value.trim())){
+   field.focus();show('GitHubで作成した github_pat_ から始まる本人用キーを貼り付けてください。');return;
+  }
+  if(dialog.contains(document.activeElement))document.activeElement.blur();
+  const consent=option.checked;
+  connectionPending=true;button.disabled=field.disabled=option.disabled=true;
+  show('接続を確認しています…');
+  try{
+   for(let i=0;i<60&&dialog.open;i++){
+    const reason=waitingReason();
+    if(!running&&!reason||['readonly','connection','startup','preview'].includes(reason))break;
+    await new Promise(resolve=>setTimeout(resolve,180));
    }
-   connectionPending=false;
-   try{const result=await connectReadCredential(value,()=>dialog.isConnected&&dialog.open&&dialog.querySelector('[data-owner-receipts]').checked===consent,consent);if(result.status==='connected'){dialog.close();setTimeout(()=>void receive(true),250);}}finally{button.disabled=false;}
-  };
-  void tryConnect(0);
+   if(!dialog.open)return;
+   const result=await connectReadCredential(field.value,()=>dialog.isConnected&&dialog.open&&option.checked===consent,consent);
+   if(result.status==='connected'){
+    field.value='';dialog.close();setTimeout(()=>void receive(true),250);
+   }else if(dialog.open){
+    if(result.code==='HTTP_404')show('保存先を開けません（404）。GitHubで shinkou-data が対象に含まれているか確認してください。');
+    else if(result.code==='HTTP_401')show('このキーを確認できません（401）。有効期限と貼り付けた内容を確認してください。');
+    else show(result.status==='busy'?'ほかの処理が終わってから、もう一度保存してください。':statusText());
+   }
+  }finally{connectionPending=false;button.disabled=field.disabled=option.disabled=false;}
  },true);
  // Screen changes after reception should not have to wait for another full download.
  let lastLiveSource=null,reportTimer=null,displayBusy=false;

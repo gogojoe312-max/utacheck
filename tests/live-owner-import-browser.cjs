@@ -202,19 +202,59 @@ async function checkLiveOwnerImport({browser, origin, owner, screenshot}) {
           && S.songs.some(s=>s.showId===id && s.groupId===gid && s.lines[0].parts[0]===member)
           && S.privatePreparations[id+'-op'].showId===id;
       })), 'The artist filter preserves the chosen show and independent private groups on reload');
+    // Recreate the standalone status overlay and narrow keyboard viewport.
     await page.evaluate(()=>{
+      document.documentElement.style.setProperty('--app-status-edge','59px');
       U.view='setup';U.menu=null;U.sheet=null;render(true);
-      document.querySelector('[data-owner-access]').click();
     });
+    await page.locator('[data-owner-access]:visible').first().click();
     const opt=page.locator('[data-owner-receipts]');
+    const dialog=page.locator('dialog[data-private-preparation-connection]');
+    const field=dialog.locator('[data-private-preparation-token]');
+    const submit=dialog.locator('[data-act="private-preparation-connect"]');
+    const message=dialog.locator('[data-connection-message]');
     assert.equal(await opt.isChecked(),false);
-    await opt.check();
+    await dialog.getByText('自動記録',{exact:true}).click();
+    assert.equal(await opt.isChecked(),true);
     assert.match(await page.locator('[data-owner-key]').getAttribute('href'),/contents=write/);
+    const inside=async()=>dialog.evaluate(el=>{
+      const rect=el.getBoundingClientRect(),v=window.visualViewport;
+      return rect.top>=59 && rect.bottom<=v.height+1 && rect.left>=8 &&
+        rect.right<=v.width-8 && el.scrollWidth<=el.clientWidth &&
+        el.querySelector('header').getBoundingClientRect().top>=59;
+    });
+    assert(await inside());
+    await screenshot(page,390,'owner-connection');
     await opt.uncheck();
     assert.match(await page.locator('[data-owner-key]').getAttribute('href'),/contents=read/);
+    await opt.check();
+    await submit.click();
+    assert.match(await message.textContent(),/貼り付け/);
+    assert(await field.evaluate(el=>document.activeElement===el && el.type==='password' &&
+      el.offsetHeight>=44 && parseFloat(getComputedStyle(el).fontSize)>=16 && parseFloat(getComputedStyle(el).borderWidth)>=1));
+    await page.setViewportSize({width:320,height:390});
+    await page.waitForFunction(()=>[document.querySelector('[data-private-preparation-token]'),document.querySelector('[data-act="private-preparation-connect"]')].every(el=>{
+      const r=el.getBoundingClientRect();
+      return r.top>=document.querySelector('dialog[open] header').getBoundingClientRect().bottom && r.bottom<=390;
+    }),null,{timeout:6000});
+    assert(await inside());
+    await screenshot(page,320,'owner-connection-short');
+    const fake='github_pat_'+'Z'.repeat(45);
+    await page.evaluate(()=>{
+      window.PrivatePreparationSource={read:async()=>({status:'unavailable',stage:'repository',code:'HTTP_404'})};
+    });
+    await field.fill(fake);
+    await submit.click();
+    await message.filter({hasText:'404'}).waitFor({timeout:16000});
+    assert.equal(await field.inputValue(),fake);
+    assert(await page.evaluate(()=>!document.querySelector('dialog[open]').outerHTML.includes('Z'.repeat(45))));
+    await page.locator('[data-private-preparation-close]').click();
+    await dialog.waitFor({state:'detached'});
+    await page.locator('[data-owner-access]:visible').first().click();
+    assert.equal(await field.inputValue(),'');
     await page.locator('[data-private-preparation-close]').click();
     assert.deepEqual(errors, []);
-    return {largeOwnerLiveReload:true,ownerFilePreview:true,ownerConcertFilter:true};
+    return {largeOwnerLiveReload:true,ownerFilePreview:true,ownerConcertFilter:true,ownerConnectionVisible:true};
   } finally {
     await context.close();
   }

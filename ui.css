@@ -436,3 +436,43 @@ select.field{appearance:auto}textarea.field{resize:vertical}
 
 .member-absent-names{display:block;margin-top:5px;font-size:14px;white-space:normal}
 .member-absence-roster{border:1px solid #ff9183;color:#ffb4aa;font-weight:700}
+
+/* The owner dialog is in the top layer outside #app. Use the same visible
+   viewport as the lyric editor, including iOS keyboard and status insets. */
+@media screen {
+ dialog[data-private-preparation-connection] {
+  --ot:calc(env(safe-area-inset-top,0px) + var(--app-status-edge,0px) + 12px);
+  --ob:var(--note-bottom-gap,calc(8px + env(safe-area-inset-bottom,0px)));
+  --ol:calc(env(safe-area-inset-left,0px) + 12px);
+  --or:calc(env(safe-area-inset-right,0px) + 12px);
+  --ow:var(--note-vv-width,100vw);
+  --oh:var(--note-vv-height,100dvh);
+  --ox:var(--note-vv-left,0px);
+  --oy:var(--note-vv-top,0px);
+  position:fixed;inset:calc(var(--oy) + var(--ot)) calc(100% - var(--ox) - var(--ow) + var(--or)) calc(100% - var(--oy) - var(--oh) + var(--ob)) calc(var(--ox) + var(--ol));
+  width:440px;max-width:calc(var(--ow) - var(--ol) - var(--or));height:fit-content;
+  max-height:calc(var(--oh) - var(--ot) - var(--ob));margin:auto;overflow:hidden;
+  border:1px solid #434650;border-radius:18px;background:var(--panel);color:var(--text);
+  font-size:16px;line-height:1.45;overflow-wrap:anywhere;
+ }
+ dialog[data-private-preparation-connection][open]{display:flex;flex-direction:column}
+ dialog[data-private-preparation-connection]::backdrop{background:#000a}
+ [data-private-preparation-connection] header{display:flex;flex:none;align-items:center;justify-content:space-between;gap:6px;border-bottom:1px solid var(--line);padding:4px 12px 4px 16px}
+ [data-private-preparation-connection] h2{font-size:18px}
+ [data-private-preparation-close]{color:var(--accent);min-height:44px;min-width:60px}
+ .owner-setup-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px 18px;scroll-padding:8px}
+ .owner-option{display:flex;align-items:center;gap:12px;min-height:52px;cursor:pointer}
+ .owner-option input{flex:none;width:24px;height:24px;accent-color:var(--accent)}
+ .owner-setup-body small,.owner-setup-body p{display:block;font-size:14px;color:#c4c8d1;line-height:1.5;margin-top:4px}
+ .owner-setup-body p:empty{display:none}
+ .owner-setup-body h3,.owner-input{display:block;font-size:16px;margin-top:16px}
+ .owner-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin-top:8px}
+ .owner-links a,.owner-links button{min-height:44px;display:flex;align-items:center;justify-content:center;color:var(--accent);font-size:15px}
+ .owner-links a{background:var(--panel2);border-radius:10px;padding:6px 12px;text-decoration:none;font-weight:600}
+ .owner-input .field{display:block;min-height:48px;font-size:16px;-webkit-user-select:text;user-select:text;border:1px solid #8793a7;background:var(--bg);color:var(--text);margin-top:8px}
+ .owner-input .field::placeholder{color:#adb5c4}
+ .owner-setup-body .primary{margin-top:12px;min-height:48px}
+ .owner-setup-body [data-connection-message]{color:var(--text);margin-top:10px}
+ .owner-setup-body :disabled{opacity:.65}
+ .note-short [data-private-preparation-connection] header{padding-block:0}
+}
