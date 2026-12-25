@@ -180,3 +180,32 @@ test('owner and privacy checks identify their stage and keep downstream reads bl
     const f=fixture({responses});assert.deepEqual(await read(f.options),{status:'unavailable',code,stage});assert.equal(f.calls.length,count);
   }
 });
+
+test('multi-megabyte UTF-8 reads never materialize the binary string as one large iterable',async()=>{
+  const manifest={text:'x'.repeat(49152-10)+'歌🎤'.repeat(200000)};
+  const raw=JSON.stringify(manifest),size=Buffer.byteLength(raw);
+  const f=fixture({file:{encoding:'none',content:'',size},blob:{size,content:Buffer.from(raw).toString('base64')}});
+  const decode=globalThis.atob;let peak=0;
+  try{
+    globalThis.atob=value=>{peak=Math.max(peak,value.length);return decode(value);};
+    const result=await read(f.options);
+    assert.equal(result.status,'ready');
+    assert.deepEqual(result.manifest,manifest);
+    assert.ok(peak<=65536 && peak>0);
+  }finally{globalThis.atob=decode;}
+});
+test('metadata-only private polls require fresh account, privacy and path validation',async()=>{
+  const same={file:{encoding:'none',content:''}},isCurrent=sha=>sha==='a'.repeat(40);
+  const f=fixture(same),result=await read({...f.options,isCurrent});
+  assert.deepEqual(result,{status:'unchanged',sourceSha:f.file.sha});
+  assert.equal(f.calls.length,3);
+  const g=fixture(same);
+  assert.equal((await read({...g.options,isCurrent:()=>false})).status,'ready');
+  assert.equal(g.calls.length,4);
+  for(const [change,code] of [[{responses:[()=>json({login:'wrong'})]},'OWNER_MISMATCH'],
+    [{responses:[null,()=>json({private:false})]},'REPOSITORY_NOT_PRIVATE'],
+    [{file:{...same.file,path:'wrong'}},'INVALID_FILE']]){
+    const h=fixture({...same,...change});
+    assert.equal((await read({...h.options,isCurrent})).code,code);
+  }
+});

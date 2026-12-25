@@ -98,6 +98,9 @@
       let blob = file;
       if (file.encoding === 'none') {
         if (file.content !== '') fail('INVALID_FILE_CONTENT');
+        // A passive poll may reuse a recently verified, unchanged editor state.
+        // Always check account, repository privacy, path and SHA first.
+        if (options.isCurrent?.(file.sha) === true) return {status:'unchanged', sourceSha:file.sha};
         // Large files have metadata only. Fetch this exact immutable blob from
         // the already-verified repository; never follow a supplied content URL.
         stage = 'blob';
@@ -111,12 +114,22 @@
       if (!encoded || encoded.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) fail('INVALID_BASE64');
       const padding=encoded.endsWith('==')?2:encoded.endsWith('=')?1:0;
       if (padding && ('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'.indexOf(encoded.at(-padding-1)) & ((1 << (padding*2))-1))) fail('INVALID_BASE64');
-      let decoded;
-      try { decoded = root.atob(encoded); } catch (_) { fail('INVALID_BASE64'); }
-      if (decoded.length !== file.size || decoded.length > MAX_FILE_BYTES) fail('FILE_SIZE_MISMATCH');
+      if (encoded.length / 4 * 3 - padding !== file.size) fail('FILE_SIZE_MISMATCH');
+      // Uint8Array.from(string) materializes the iterable, potentially millions
+      // of single-character entries. Decode complete base64 groups into one
+      // bounded allocation and preserve multibyte characters across chunks.
+      const manifestBytes = new Uint8Array(file.size), block = 64 * 1024;
+      let offset = 0;
+      for (let start = 0; start < encoded.length; start += block) {
+        active();
+        let decoded;
+        try { decoded = root.atob(encoded.slice(start, start + block)); } catch (_) { fail('INVALID_BASE64'); }
+        for (let i = 0; i < decoded.length; i++) manifestBytes[offset++] = decoded.charCodeAt(i);
+      }
+      if (offset !== file.size) fail('FILE_SIZE_MISMATCH');
       active();
       let manifest;
-      try { manifest = JSON.parse(new root.TextDecoder('utf-8', {fatal:true}).decode(Uint8Array.from(decoded, char => char.charCodeAt(0)))); }
+      try { manifest = JSON.parse(new root.TextDecoder('utf-8', {fatal:true}).decode(manifestBytes)); }
       catch (_) { fail('INVALID_MANIFEST_JSON'); }
       if (!object(manifest)) fail('INVALID_MANIFEST');
       active();

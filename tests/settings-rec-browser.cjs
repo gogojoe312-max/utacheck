@@ -102,6 +102,11 @@ async function readableTitles(page,rec){
    await context.route('**/*',route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==allowedOrigin||request.method()!=='GET'){blocked.push({origin:url.origin,method:request.method()});return route.abort('blockedbyclient');}
     if(url.searchParams.has('app-update-check'))return route.fulfill({status:200,contentType:'text/html',body:'<script src="app.js?v=99.99.99"></script>'});return route.continue();});
    if(context.routeWebSocket)await context.routeWebSocket('**/*',socket=>{blocked.push({origin:'websocket',method:'CONNECT'});socket.close();});
+   const startupContext=await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
+   try {
+    await startupContext.route('**/*',route=>new URL(route.request().url()).origin===allowedOrigin&&route.request().method()==='GET'?route.continue():route.abort());
+    await require('./startup-retry-browser-helper.cjs').checkStartupRetry(startupContext,origin);
+   } finally {await startupContext.close();}
    const page=await context.newPage();page.setDefaultTimeout(20000);let promptReply=null,confirmReply=false;
    page.on('pageerror',e=>errors.push(e.stack||e.message));
    page.on('dialog',async dialog=>{dialogs.push({type:dialog.type(),message:dialog.message()});if(dialog.type()==='confirm'&&confirmReply){confirmReply=false;await dialog.accept();}else if(dialog.type()==='prompt'&&promptReply!==null){const reply=promptReply;promptReply=null;await dialog.accept(reply);}else await dialog.dismiss();});
@@ -165,6 +170,7 @@ async function readableTitles(page,rec){
    const absenceMemberReturnResult=await checkAbsenceMemberReturn(page,width,{screenshot});
    const lyricBreakResult=await checkLyricBreaks(page,width,{mode,assertFits,screenshot});
    const lyricSizeResult=await checkLyricSize(page,width,{mode,assertFits,screenshot});
+   await require('./import-reliability-browser-helper.cjs').checkImportReliability(page,width,{screenshot});
    const pdfClippingResult=await checkPDFClipping(page,width,{screenshot});
    const pdfPreviousFeedback=await checkPDFPreviousFeedback(page,width,{screenshot});
    const liveTakeResult=await checkLiveTake(page,width,{browser,screenshot});

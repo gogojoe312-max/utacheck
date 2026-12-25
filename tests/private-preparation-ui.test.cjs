@@ -627,3 +627,25 @@ test('previously imported live material reports separately from a rejected workb
  assert.equal(writes.at(-1).operations[1].code,'LIVE_MISSING_OR_CHANGED');
  assert.equal(writes.at(-1).operations[1].status,'held');
 });
+
+test('idle polls reuse only a current unchanged check, with manual, state, source and timed rechecks',async()=>{
+ let full=0,sha='a'.repeat(40);
+ const f=await setup({source:({options,manifest})=>{
+  if(options.isCurrent?.(sha))return {status:'unchanged',sourceSha:sha};
+  full++;return {status:'ready',manifest,sourceSha:sha};
+ }});
+ f.manifest.operations.length=0;
+ f.run('globalThis.qaClock=Date.now(); Date.now=()=>qaClock');
+ const poll=async(force=false,delay=61000)=>{
+  f.run('qaClock+='+delay);
+  const result=await f.c.PrivatePreparationUI.receive(force);
+  assert.equal(result.status,'current',JSON.stringify(result));
+ };
+ await poll();assert.equal(full,1);
+ await poll();assert.equal(full,1);assert.equal(f.reads,2);
+ await poll(true);assert.equal(full,2);
+ f.run('stateRevision++');await poll();assert.equal(full,3);
+ sha='b'.repeat(40);await poll();assert.equal(full,4);
+ await poll();assert.equal(full,4);
+ await poll(false,605000);assert.equal(full,5);
+});

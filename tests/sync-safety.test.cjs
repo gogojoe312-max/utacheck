@@ -71,3 +71,18 @@ for(const variant of ['expired','different-content','wrong-kind','missing-copy']
  remote.trash=[t];remote.rsongs=[];const s=setup({remote,at:200,dirty:false});assert.equal(await s.run('checkOther(true)'),'conflict');assert.equal(s.c.S.rsongs.length,1);
 });
 test('work detection never mutates packed cloud state',()=>{const s=setup();vm.runInContext(block('function unpackState(', '// 保存に失敗したら'),s.c);s.c.fromBackup=s.c.unpackState;const packed={shows:[],songs:[{id:'song',L:0}],songLib:[[{t:'keep'}]],notes:[]};const before=clone(packed);assert(s.c.hasBackupWork(packed));assert.deepEqual(packed,before);});
+
+test('idle sync validates the remote once per version, always rechecks before upload',async()=>{
+ const s=setup({dirty:false});let reads=0,version='a'.repeat(40);
+ s.c.stateRevision=1;
+ s.c.gh=async()=>({history:[{version}],files:{backup:{}}});
+ const read=s.c.readCloudBackup;
+ s.c.readCloudBackup=async(...args)=>{reads++;return read(...args);};
+ for(let i=0;i<10;i++)assert.equal(await s.run('checkOther(false,true)'),'current');
+ assert.equal(reads,1);
+ version='b'.repeat(40);
+ await s.run('checkOther(false,true)');assert.equal(reads,2);
+ s.c.stateRevision++;await s.run('checkOther(false,true)');assert.equal(reads,3);
+ await s.run('checkOther()');assert.equal(reads,4);
+ await s.run('doBackup(true)');assert.equal(reads,5);
+});

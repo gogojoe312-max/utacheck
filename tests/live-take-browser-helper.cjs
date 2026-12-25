@@ -110,13 +110,59 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     publication=saved.wire;
     assert.deepEqual(publication.songs.map(so=>[so.take,so.fromIdx]),[[3,2],[2,2],[1,null]]);
     assert(!/本人用合成曲|非公開の合成歌詞|スタッフ用メモ/.test(JSON.stringify(publication)));
+    // Send the actual edited take to an existing show, then pull another song
+    // from that show's empty-library workflow. No new member publication.
+    await owner.evaluate(()=>{
+      S.shows.push({id:'dest',name:'本番',groupId:'live',folder:'合成ツアー',ts:20},
+        {id:'hidden',name:'非表示',groupId:'live',hidden:true});
+      S.showId='show';U.view='live';U.songIdx=SONGS().findIndex(x=>x.id==='original');
+      U.picker=false;U.menu=null;U.overview=false;renderPointers.clear();scrollingUntil=0;render();
+    });
+    await owner.locator('.song-header [data-act="songmenu"]').click();
+    await owner.locator('[data-act="copy-send"]').click();
+    const picker=owner.locator('.copy-live-sheet');
+    assert.equal(await picker.locator('.copy-row').count(),1);
+    await picker.locator('input').fill('ツアー');
+    await picker.locator('.copy-row').click();
+    await picker.locator('[data-act="copy-apply"]').click();
+    await owner.locator('[data-act="copy-open"]').click();
+    await owner.waitForFunction(()=>S.showId==='dest' && song()?.title==='合成曲');
+    await owner.locator('[data-lyric-line="0"] .txt').waitFor();
+    assert.deepEqual(await owner.evaluate(()=>{
+      const so=song(),k=S.showId+'|'+so.id;
+      return [so.xlsSourceId,so.take,!!so.from,songDeliveryGroupId(so),S.notes.some(n=>n.songId===so.id),
+        S.subs[k][0],S.gsubs[k].A,S.assignmentEdits[k].lines[0].all,so.lines[1].cut,
+        so.lines[0]!==S.songs.find(x=>x.id==='original').lines[0]];
+    }),[fileId,1,false,'',false,['b'],['b'],true,true,true]);
+    await owner.locator('.song-header [data-act="go-setup"]').click();
+    await owner.locator('#app [data-act="copy-browse"]').click();
+    await picker.locator('input').fill('合成曲');
+    assert.equal(await picker.locator('.copy-row:disabled').count(),3);
+    await picker.locator('input').fill('本人用');
+    await picker.locator('.copy-row').first().click();
+    assert(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await screenshot(owner,width,'copy-existing-arrangement');
+    await picker.locator('[data-act="copy-apply"]').click();
+    await owner.locator('[data-act="copy-open"]').click();
+    await owner.waitForFunction(()=>song()?.title==='本人用合成曲' && S.showId==='dest');
+    await owner.evaluate(async()=>{await saveNow();if(saveErr)throw Error('copy save');});
+    await owner.reload();
+    await owner.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
+    const after=await owner.evaluate(()=>({
+      rows:S.songs.filter(so=>so.showId==='dest').map(so=>[so.title,songDeliveryGroupId(so)]),
+      wire:publicationData('live'),count:S.notes.length,clips:S.songs.find(so=>so.showId==='dest').xlsSourceId
+    }));
+    assert.deepEqual(after.rows,[['合成曲',''],['本人用合成曲','']]);
+    assert.equal(after.count,2);assert.equal(after.clips,fileId);
+    assert.deepEqual(after.wire.songs,publication.songs);
+    publication=after.wire;
     const viewer=await client(true);
     await viewer.waitForFunction(()=>document.querySelectorAll('#summary-song option').length===4);
     const second=viewer.locator('#summary-song option').filter({hasText:'テイク2'});
     await viewer.locator('#summary-song').selectOption(await second.getAttribute('value'));
     await viewer.locator('.song-header .tkmk').filter({hasText:'テイク2'}).waitFor();
     await viewer.locator('[data-lyric-line="0"] .reading-notes').filter({hasText:'二回目の合成指摘'}).waitFor();
-    assert.equal(await viewer.locator('[data-act="m-take"],[data-act="dupsong"],[data-act="practice-sheets"]').count(),0);
+    assert.equal(await viewer.locator('[data-act="copy-send"],[data-act="copy-browse"],[data-act="m-take"],[data-act="dupsong"],[data-act="practice-sheets"]').count(),0);
     assert.deepEqual(await viewer.evaluate(()=>[song().take,prevSongOf(song()).take,SONGS().length]),[2,1,3]);
     assert.deepEqual(errors,[]);
     return {liveTakeFromLyricsAndSettings:true,liveTakeAssignmentAndOriginalPreserved:true,memberTakeReceivedAndPrivateExcluded:true};

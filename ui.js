@@ -32,7 +32,7 @@ function polishUI() {
   app.dataset.screen = U.view;
   app.dataset.viewer = VIEW() ? "1" : "0";
   if (U.view === "live") {
-    const idleAudio = app.querySelector('.aubar:has([data-act="recstart"])');
+    const idleAudio = app.querySelector('.aubar [data-act="recstart"]')?.closest('.aubar');
     const bottom = app.querySelector('.bottom');
     if (idleAudio && bottom) {
       const record = idleAudio.querySelector('[data-act="recstart"]');
