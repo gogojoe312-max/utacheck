@@ -106,3 +106,30 @@ test('repair requires an authorized operation, matching receipt and unambiguous 
     assert.deepEqual(state,before,label);
   }
 });
+
+test('private folders follow owner renames without moving existing data',()=>{
+ for(const fields of [{folder:'初日'},{folderFromShowId:'old-show'},{}]){
+  const state=originalState(),op=operation(false);
+  state.shows[0].folder='本人編集';
+  state.recordings=[{id:'keep'}];
+  const before=structuredClone(state);
+  Object.assign(op.packet.show,fields);
+  op.sha256=createHash('sha256').update(JSON.stringify(op.packet)).digest('hex');
+  const next=receive(state,op),added=next.shows.at(-1);
+  assert.equal(added.folder,fields.folderFromShowId?'本人編集':fields.folder);
+  assert.equal(added.nopub,true);
+  assert.ok(!('folderFromShowId' in added));
+  for(const key of ['groups','recordings','notes'])assert.deepEqual(next[key],before[key]);
+  assert.deepEqual(next.shows.slice(0,-1),before.shows);
+  assert.deepEqual(state,before);
+ }
+});
+test('unsafe or ambiguous folder requests cannot append',()=>{
+ for(const fields of [{folder:'__proto__'},{folder:''},{folderFromShowId:'other-show'},{folderFromShowId:'missing'},{folderFromShowId:'old-show'},{folder:'X',folderFromShowId:'old-show'}]){
+  const state=originalState(),op=operation(false),before=structuredClone(state);
+  Object.assign(op.packet.show,fields);
+  op.sha256=createHash('sha256').update(JSON.stringify(op.packet)).digest('hex');
+  assert.throws(()=>receive(state,op));
+  assert.deepEqual(state,before);
+ }
+});

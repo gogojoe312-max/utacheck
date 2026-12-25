@@ -130,7 +130,7 @@
   const packet=operation.packet;
   safePacket(packet);
   only(packet,['app','version','target','show','songs']);
-  only(packet.target,['groupName','memberNames'],['publish']);only(packet.show,['id','name','date','ts']);
+  only(packet.target,['groupName','memberNames'],['publish']);only(packet.show,['id','name','date','ts'],['folder','folderFromShowId']);
   const named=value=>typeof value==='string'&&value.length>0&&value.length<=400&&value===value.trim()&&!/[\x00-\x1f\x7f]/.test(value);
   const {groupName,memberNames}=packet.target,show=packet.show;
   if(packet.app!=='utacheck-live-addition'||packet.version!==2||!named(groupName)||!Array.isArray(memberNames)
@@ -199,6 +199,24 @@
    return member;
   };
 
+  // Resolve the owner's current folder once, on first receipt only.
+  const {folderFromShowId,...incoming}=show;
+  const validFolder=name=>named(name)&&!(name in Object.prototype);
+  if(own(show,'folderFromShowId')){
+   if(!id(folderFromShowId)||own(show,'folder'))fail('INVALID_OPERATION');
+   const matches=shows.filter(sw=>sw.id===folderFromShowId);
+   const anchor=matches[0];
+   if(matches.length!==1||anchor.groupId!==group.id||anchor.hidden||anchor.archived||anchor.archive
+    ||!validFolder(anchor.folder))fail('ADDITION_CONFLICT');
+   incoming.folder=anchor.folder;
+  }else if(own(show,'folder')){
+   if(!validFolder(show.folder))fail('INVALID_OPERATION');
+   const key=show.folder.normalize('NFC');
+   const names=new Set([...shows.map(sw=>sw.folder),...Object.keys(current.folders||{})]
+    .filter(name=>typeof name==='string'&&name.normalize('NFC')===key));
+   if(names.size>1)fail('ADDITION_CONFLICT');
+   incoming.folder=[...names][0]||key;
+  }
   const usedIds=new Set([...shows,...songs,...(current.rsongs||[])].map(item=>item.id));
   for(const entry of current.trash||[])for(const item of [...(entry.shows||[]),...(entry.songs||[])])usedIds.add(item.id);
   if(usedIds.has(show.id))fail('ADDITION_CONFLICT');
@@ -258,7 +276,7 @@
     ...(originalMembers.length?{preparedWorkbookMembers:originalMembers}:{})};
   });
   return {state:{...current,members:newMembers.length?members.concat(newMembers):members,
-   shows:[...shows,{...show,groupId:group.id,...(publicationRequested(operation)&&publishesLiveShows(group)?{}:{nopub:true})}],songs:[...songs,...added]},shows:1,songs:added.length};
+   shows:[...shows,{...incoming,groupId:group.id,...(publicationRequested(operation)&&publishesLiveShows(group)?{}:{nopub:true})}],songs:[...songs,...added]},shows:1,songs:added.length};
  }
  function mergeLive(current,packet){
   only(packet,['app','version','group','show','members','songs'],['source']);

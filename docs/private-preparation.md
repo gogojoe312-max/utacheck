@@ -282,3 +282,11 @@ and a rendered assignment column when the song has assigned lines.
 An IPHONE_ prefix identifies an iPhone user agent, not a specific person.
 A report may retain a previously verified display for the same saved operation
 and application version. Closed or suspended apps cannot send new reports.
+
+### LIVE v2 folders (16.41.58.122)
+For a new series set show.folder to a single verified concert folder name.
+For subsequent dates set show.folderFromShowId instead, referencing a prior
+same-group show ID. This resolves the current device folder at receipt time.
+Missing, unfiled, archived or ambiguous anchors conflict. Never resend an
+existing show with a new ID to change its folder. Use target.publish=false.
+Omit both fields for legacy packets. Wait for receiver support before enqueueing.
