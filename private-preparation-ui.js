@@ -606,7 +606,8 @@
    if(!cache.has(sha)){
     const file=source.packet;
     PrivatePreparation.checkOriginalExcel(file);
-    const bytes=Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0));
+    const binary=atob(file.base64),bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
     if(bytes.length!==file.size||await startupExcelDigest(bytes)!==sha)throw failure('LIVE_ORIGINAL_HASH_MISMATCH');
     checked();
     if(!startupExcelWithinBudget(bytes))throw failure('LIVE_ORIGINAL_INVALID');
@@ -845,6 +846,12 @@
   document.addEventListener(event,keepCurrentShow,{capture:true,once:true,passive:true});
  }
  document.addEventListener('visibilitychange',()=>{if(document.hidden)keepCurrentShow();});
+ // Keep only the receipt summary, never another copy of the library. A full
+ // audit still runs on manual checks, foregrounding, edits and every 10 minutes.
+ let idleAudit=null;
+ function idleContext(){
+  return JSON.stringify([stateRevision,saveSeq,S.recMode,S.showId,S.rsongId,U.view,U.songIdx,U.overview]);
+ }
  let retryAt=0,delay=0;
  async function receive(force=false){
   if(Date.now()<retryAt)return {status:'throttled'};
@@ -865,6 +872,9 @@
   }
   if(!referenceOnly&&!manualPending&&!resumePending&&Date.now()-lastAttempt<60000)return {status:'throttled'};
   clearTimeout(interactionRetry);interactionRetry=null;
+  const passive=!manualPending&&!resumePending&&!referenceOnly&&lastAttempt>0&&status.kind==='current';
+  const previous=passive?idleAudit:null;
+  idleAudit=null;
   manualPending=false;resumePending=false;lastAttempt=Date.now();running=true;let token,currentOperation=null,reportSource=null;
   const addedLiveShows=[],outcomes={};
   let changedLiveDelivery=false;
@@ -879,8 +889,16 @@
    await loadCredential();token=sourceToken();
    if(!token){setStatus({kind:'missing-token'});return {status:'missing-token'};}
    setStatus({kind:'checking'});
-   const source=await readSource({...config,token,isActive:()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&sourceToken()===token,
+   const context=idleContext();
+   const stillCurrent=sha=>!!previous&&previous.sha===sha&&previous.token===token&&sourceToken()===token
+    &&previous.context===context&&idleContext()===context&&ready()&&!manualPending&&!saveErr
+    &&Date.now()>=previous.at&&Date.now()-previous.at<600000&&resultDelivery.status!=='pending';
+   const source=await readSource({...config,token,isCurrent:stillCurrent,isActive:()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&sourceToken()===token,
     onProgress:progress=>{if(startupPhase==='ready'&&!document.hidden&&sourceToken()===token)setStatus({kind:'checking',phase:progress.phase});}});
+   if(source.status==='unchanged'){
+    if(!stillCurrent(source.sourceSha))throw failure('DEFERRED');
+    idleAudit=previous;setStatus(previous.status);return {status:'current'};
+   }
    if(source.status!=='ready'){
     if(['HTTP_429','RATE_LIMITED'].includes(source.code)){delay=Math.min(900000,Math.max(90000,delay*2));retryAt=Date.now()+delay;}
     const code=source.code,stage=['identity','repository','contents','blob'].includes(source.stage)?source.stage:undefined;setStatus({kind:code==='MISSING_TOKEN'?'missing-token':['OWNER_MISMATCH','REPOSITORY_NOT_PRIVATE','REPOSITORY_MISMATCH','HTTP_401','HTTP_403','HTTP_404'].includes(code)?'access':code==='UNSUPPORTED'?'unsupported':'offline',code,stage});
@@ -980,7 +998,13 @@
    const receivedAt=Date.now();
    if(unapplied.length&&!pending.length){setStatus({kind:'active-plan'});await reportResults(manifest,source.sourceSha);return {status:'deferred'};}
    if(!pending.length&&early.size)return {status:'applied',count:early.size,conflicts:0};
-   if(!pending.length){setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});await reportResults(manifest,source.sourceSha);return {status:'current'};}
+   if(!pending.length){
+    setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});
+    await reportResults(manifest,source.sourceSha);
+    if(!referenceOnly&&!unapplied.length&&ready()&&!saveErr&&sourceToken()===token&&context===idleContext()&&resultDelivery.status!=='pending')
+     idleAudit={sha:source.sourceSha,token,context,status,at:Date.now()};
+    return {status:'current'};
+   }
    await establishOwner();if(sourceToken()!==token)throw failure('DEFERRED');
    let count=early.size,conflicts=0,addedRecording=false,firstConflict=null;
    let checkedREC=false;

@@ -6,7 +6,7 @@
 <title>歌チェック</title>
 <meta name="color-scheme" content="dark">
 <style>@media screen{html,body{background:#111215;color-scheme:dark}}</style>
-<link rel="stylesheet" href="recflow.css?v=16.41.58.122">
+<link rel="stylesheet" href="recflow.css?v=16.41.58.123">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#111215">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -37,6 +37,11 @@ body{
   font-family:"Hiragino Sans","Noto Sans JP",system-ui,sans-serif;
   font-size:15px;-webkit-user-select:none;user-select:none;
 }
+/* Outside the inert editor until the first actual view (including recovery). */
+#shell-loading{position:fixed;inset:0;display:grid;align-content:center;justify-items:center;gap:16px;padding:24px;text-align:center;background:#111215;color:#EDEDED}
+#shell-loading button{padding:14px 22px;border-radius:12px;background:#D1E2FF;color:#10243C}
+#shell-loading [hidden]{display:none}
+@media print{#shell-loading{display:none}}
 /* App height and safe areas are managed once by the screen layout in ui.css. */
 #app{position:relative;width:100%;height:100%;
   display:flex;flex-direction:column;overflow:hidden}
@@ -318,49 +323,79 @@ button{cursor:pointer}
   .prs{margin:0!important;padding:0!important}
 }
 </style>
-<link rel="stylesheet" href="ui.css?v=16.41.58.122">
+<link rel="stylesheet" href="ui.css?v=16.41.58.123">
 </head>
 <body>
 <div id="app"></div>
+<aside id="shell-loading">
+  <p role="status">歌チェックを開いています…</p>
+  <button type="button" data-inbox-owner-reload hidden>もう一度開く</button>
+</aside>
+<script>
+(() => {
+  const panel = document.getElementById('shell-loading');
+  const retry = panel.querySelector('button');
+  const showRetry = () => {
+    if (document.getElementById('app')?.hasChildNodes()) return;
+    panel.querySelector('p').textContent = '読み込みを完了できていません。';
+    retry.hidden = false;
+  };
+  retry.onclick = () => location.reload();
+  const scriptFailed = e => { if (e.target instanceof HTMLScriptElement) showRetry(); };
+  window.addEventListener('error', scriptFailed, true);
+  const timeout = setTimeout(showRetry, 12000);
+  // WebKit may not invalidate a sibling :empty selector after a repaint.
+  // Detach the overlay so it can never intercept taps on a loaded screen.
+  const appRoot = document.getElementById('app');
+  const observer = new MutationObserver(() => {
+    if (!appRoot.hasChildNodes()) return;
+    observer.disconnect();
+    clearTimeout(timeout);
+    window.removeEventListener('error', scriptFailed, true);
+    panel.remove();
+  });
+  observer.observe(appRoot, {childList:true});
+})();
+</script>
 <div id="safeprobe" style="position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;
   padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)"></div>
-<script src="print-pdf.js?v=16.41.58.122"></script>
+<script src="print-pdf.js?v=16.41.58.123"></script>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="recording-inbox.js?v=16.41.58.122"></script>
-<script src="recording-inbox-ownership.js?v=16.41.58.122"></script>
-<script src="startup-backup-inspection.js?v=16.41.58.122"></script>
-<script src="startup-preserved-backup-inspection.js?v=16.41.58.122"></script>
-<script src="startup-file-inspection.js?v=16.41.58.122"></script>
-<script src="startup-file-restoration.js?v=16.41.58.122"></script>
-<script src="startup-local-storage-inventory.js?v=16.41.58.122"></script>
-<script src="startup-local-publication-recovery.js?v=16.41.58.122"></script>
-<script src="startup-local-excel-recovery.js?v=16.41.58.122"></script>
-<script src="startup-saved-publication-reader.js?v=16.41.58.122"></script>
-<script src="startup-recovered-show-addition.js?v=16.41.58.122"></script>
-<script src="recovery-delivery-scope.js?v=16.41.58.122"></script>
-<script src="recovery-delivery-store.js?v=16.41.58.122"></script>
-<script src="recovery-delivery.js?v=16.41.58.122"></script>
-<script src="private-material-input.js?v=16.41.58.122"></script>
-<script src="recording-preparation-update.js?v=16.41.58.122"></script>
-<script src="private-preparation.js?v=16.41.58.122"></script>
-<script src="private-preparation-source.js?v=16.41.58.122"></script>
-<script src="recording-schedule-update.js?v=16.41.58.122"></script>
-<script src="recording-schedule-ui.js?v=16.41.58.122"></script>
-<script src="verified-edit-backup.js?v=16.41.58.122"></script>
-<script src="absence-changes.js?v=16.41.58.122"></script>
-<script src="operation-progress.js?v=16.41.58.122"></script>
-<script src="member-link-session.js?v=16.41.58.122"></script>
-<script src="app.js?v=16.41.58.122"></script>
-<script src="arrangement-catalog.js?v=16.41.58.122"></script>
-<script src="arrangement-verification.js?v=16.41.58.122"></script>
-<script src="arrangement-verification-ui.js?v=16.41.58.122"></script>
-<script src="preparation-results.js?v=16.41.58.122"></script>
-<script src="private-preparation-ui.js?v=16.41.58.122"></script>
-<script src="show-recovery.js?v=16.41.58.122"></script>
-<script src="reading.js?v=16.41.58.122"></script>
-<script src="gestures.js?v=16.41.58.122"></script>
-<script src="voice-notes.js?v=16.41.58.122"></script>
-<script src="ui.js?v=16.41.58.122"></script>
+<script src="recording-inbox.js?v=16.41.58.123"></script>
+<script src="recording-inbox-ownership.js?v=16.41.58.123"></script>
+<script src="startup-backup-inspection.js?v=16.41.58.123"></script>
+<script src="startup-preserved-backup-inspection.js?v=16.41.58.123"></script>
+<script src="startup-file-inspection.js?v=16.41.58.123"></script>
+<script src="startup-file-restoration.js?v=16.41.58.123"></script>
+<script src="startup-local-storage-inventory.js?v=16.41.58.123"></script>
+<script src="startup-local-publication-recovery.js?v=16.41.58.123"></script>
+<script src="startup-local-excel-recovery.js?v=16.41.58.123"></script>
+<script src="startup-saved-publication-reader.js?v=16.41.58.123"></script>
+<script src="startup-recovered-show-addition.js?v=16.41.58.123"></script>
+<script src="recovery-delivery-scope.js?v=16.41.58.123"></script>
+<script src="recovery-delivery-store.js?v=16.41.58.123"></script>
+<script src="recovery-delivery.js?v=16.41.58.123"></script>
+<script src="private-material-input.js?v=16.41.58.123"></script>
+<script src="recording-preparation-update.js?v=16.41.58.123"></script>
+<script src="private-preparation.js?v=16.41.58.123"></script>
+<script src="private-preparation-source.js?v=16.41.58.123"></script>
+<script src="recording-schedule-update.js?v=16.41.58.123"></script>
+<script src="recording-schedule-ui.js?v=16.41.58.123"></script>
+<script src="verified-edit-backup.js?v=16.41.58.123"></script>
+<script src="absence-changes.js?v=16.41.58.123"></script>
+<script src="operation-progress.js?v=16.41.58.123"></script>
+<script src="member-link-session.js?v=16.41.58.123"></script>
+<script src="app.js?v=16.41.58.123"></script>
+<script src="arrangement-catalog.js?v=16.41.58.123"></script>
+<script src="arrangement-verification.js?v=16.41.58.123"></script>
+<script src="arrangement-verification-ui.js?v=16.41.58.123"></script>
+<script src="preparation-results.js?v=16.41.58.123"></script>
+<script src="private-preparation-ui.js?v=16.41.58.123"></script>
+<script src="show-recovery.js?v=16.41.58.123"></script>
+<script src="reading.js?v=16.41.58.123"></script>
+<script src="gestures.js?v=16.41.58.123"></script>
+<script src="voice-notes.js?v=16.41.58.123"></script>
+<script src="ui.js?v=16.41.58.123"></script>
 </body>
 </html>
 

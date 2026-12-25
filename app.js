@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.122";
+const APP_VER = "16.41.58.123";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -3119,6 +3119,158 @@ function sortSongsByTitle() {
   save();
 }
 
+// Copy only a performance's arrangement. References to the immutable workbook
+// may be shared. A new performance does not inherit takes, feedback or routing.
+function arrangementCopy(src, destination) {
+  const copy = {
+    id:uid(), take:1, showId:destination.id, groupId:autoShowGroupId(destination),
+    deliveryGroupId:"", impAt:impOf(src)
+  };
+  copyArrangementFields(src,copy);
+  const edits = [];
+  for (const table of [S.subs,S.subsMan,S.gsubs,S.assignmentEdits]) {
+    const original = table?.[src.showId+"|"+src.id];
+    if (original != null) edits.push([table, destination.id+"|"+copy.id, JSON.parse(JSON.stringify(original))]);
+  }
+  return {copy,edits};
+}
+function copyArrangementFields(src,copy) {
+  copy.xlsSourceId = src.xlsSourceId || (src.preparedOriginalSha256 && "sha256-"+src.preparedOriginalSha256) || src.id;
+  for (const field of [
+    "title","credit","sig","xls","xlsAt","sheetName","preparedOriginalSha256",
+    "preparedWorkbookMembers","useWorkbookArrangement","blockCells","blockRows",
+    "blocks","roster","micSheet","micMap","cols","lines"
+  ]) if (src[field] !== undefined) copy[field] = JSON.parse(JSON.stringify(src[field]));
+}
+function canCopyLive() {
+  return !S.recMode && !VIEW() && !preview && !previewLoading && recordingInboxCanWrite()
+    && !U.importing && !U.busy && !U.sheet && !U.showRecovery;
+}
+function copyLiveShows() {
+  const groups=new Set(S.groups.filter(g=>g.recordingOnly).map(g=>g.id));
+  return showsNewestFirst().filter(sw=>!sw.hidden && !sw.archive && !sw.archived && !recoveryMaterialShow(sw)
+    && !sw.recoveredSourceShowId && sw.id!==REC_SHOW && !groups.has(sw.groupId));
+}
+function copyLiveSongAllowed(so) {
+  return so && so.title && !so.hidden && !so.archive && !so.archived && !so.recoveredFromOriginalExcel
+    && Array.isArray(so.lines) && so.lines.length;
+}
+function openSongCopy(ids) {
+  if (!canCopyLive()) return;
+  const current=copyLiveShows().find(sw=>sw.id===S.showId);
+  if (!current) return;
+  const songs=ids && SONGS().filter(so=>ids.includes(so.id)&&copyLiveSongAllowed(so));
+  if (ids && (!songs.length || songs.length!==ids.length)) return;
+  commitFields();
+  U.menu={kind:"copy-live",current,songs,selection:[],query:""};
+  U.picker=false;
+  renderSheet();
+}
+function copyTitleKey(so) {
+  return String(so.title).normalize("NFKC").trim().toLowerCase();
+}
+function renderSongCopy(m) {
+  const send=!!m.songs, current=m.current;
+  const label=(sw,includeName=true)=>[sw.folder,includeName&&sw.name,sw.date,(S.groups.find(g=>g.id===sw.groupId)||{}).name].filter(Boolean).join(" · ");
+  const subject=send ? (m.songs.length===1?songName(m.songs[0]):m.songs.length+"曲") : label(current);
+  const others=copyLiveShows().filter(sw=>sw.id!==current.id);
+  const rows=[],byShow=new Map(others.map(sw=>[sw.id,[]]));
+  for (const so of S.songs) if (copyLiveSongAllowed(so)) byShow.get(so.showId)?.push(so);
+  const normalize=text=>text.normalize("NFKC").toLowerCase().replace(/\s+/g,"");
+  const taken=new Set(SONGS().map(copyTitleKey));
+  for (const sw of others) {
+    const songs=byShow.get(sw.id), detail=label(sw,!send);
+    if (send) {
+      const existing=new Set(songs.map(copyTitleKey));
+      rows.push({item:sw,title:sw.name,detail,disabled:m.songs.every(so=>existing.has(copyTitleKey(so)))});
+    } else {
+      const counts=new Map();
+      for (const so of songs) counts.set(so.title,(counts.get(so.title)||0)+1);
+      for (const so of songs) rows.push({item:so,title:so.title+(counts.get(so.title)>1||so.take>1?"　テイク"+(so.take||1):""),
+        detail:detail+(impOf(so)?" · "+impLabel(impOf(so))+"取込":""),disabled:taken.has(copyTitleKey(so))});
+    }
+  }
+  for (const row of rows) row.search=normalize(row.title+" "+row.detail);
+  const heading=send?"別の公演にコピー":"他の公演から追加";
+  overlay=document.createElement("div");overlay.className="mask organize-mask";
+  overlay.innerHTML=`<button class="sp" data-act="closemenu" aria-label="閉じる"></button>
+    <div class="sheet copy-live-sheet" role="dialog" aria-modal="true" aria-label="${heading}">
+      <div class="row"><b class="grow">${heading}</b><button class="chip sm" data-act="closemenu">閉じる</button></div>
+      <p class="copy-subject">${send?"コピーする曲":"追加先"}　${h(subject)}</p>
+      <input type="search" class="field" aria-label="コピー候補を検索" placeholder="${send?"公演名・フォルダで検索":"曲名・公演名で検索"}" autocomplete="off">
+      <div class="copy-results"></div>
+      <div class="note" role="status">歌詞と歌割のみ。記録は含めず、配信しません。同名曲はスキップします。</div>
+      <button class="primary" data-act="copy-apply" disabled>コピーする</button>
+    </div>`;
+  document.body.appendChild(overlay);
+  const input=overlay.querySelector("input"),list=overlay.querySelector(".copy-results"),apply=overlay.querySelector(".primary");
+  input.value=m.query;
+  let limit=40;
+  function updateButton(){
+    apply.disabled=!m.selection.length;
+    const count=send?m.songs.length:m.selection.length;
+    apply.textContent=send&&!m.selection.length?"コピー先を選んでください":count?count+"曲をコピー":"曲を選んでください";
+  }
+  function display(){
+    const term=normalize(input.value);
+    const matches=rows.filter(row=>row.search.includes(term));
+    list.innerHTML=matches.slice(0,limit).map((r,i)=>`<button type="button" class="copy-row" data-choice="${i}" ${r.disabled?"disabled":""} aria-pressed="${m.selection.includes(r.item)}">
+      <span><b>${h(r.title)}</b><small>${h(r.detail)}</small></span>${r.disabled?"<small>追加済み</small>":""}</button>`).join("")
+      || '<p class="note">'+(term?"一致する候補がありません":send?"先に設定からコピー先の公演を追加してください":"他の公演に曲がありません")+'</p>';
+    if(matches.length>limit) list.insertAdjacentHTML('beforeend','<button class="ghost" type="button" data-more>さらに表示</button>');
+    list.onclick=e=>{
+      if(e.target.closest('[data-more]')){limit+=40;display();return;}
+      const b=e.target.closest('[data-choice]');if(!b||b.disabled||m.pending)return;
+      const item=matches[+b.dataset.choice].item;
+      const old=m.selection.indexOf(item);
+      if(old>=0)m.selection.splice(old,1);
+      else if(send)m.selection=[item];
+      else {
+        m.selection=m.selection.filter(so=>copyTitleKey(so)!==copyTitleKey(item));
+        m.selection.push(item);
+      }
+      list.querySelectorAll('[data-choice]').forEach(el=>el.setAttribute('aria-pressed',String(m.selection.includes(matches[+el.dataset.choice].item))));
+      updateButton();
+    };
+    updateButton();
+  }
+  input.oninput=()=>{m.query=input.value;limit=40;list.scrollTop=0;display();};
+  display();
+}
+async function applySongCopy(m) {
+  if (m?.kind!=="copy-live" || !m.selection.length || m.pending || !canCopyLive() || S.showId!==m.current.id) return;
+  const shows=copyLiveShows(),dest=m.songs?m.selection[0]:m.current,src=m.songs||m.selection;
+  if (!shows.includes(m.current) || !shows.includes(dest) || src.some(so=>!S.songs.includes(so)
+    || !copyLiveSongAllowed(so) || !shows.some(sw=>sw.id===so.showId) || so.showId===dest.id)) {
+    U.menu=null;renderSheet();alert("公演が変更されました。選び直してください。");return;
+  }
+  const used=new Set(S.songs.filter(so=>so.showId===dest.id).map(copyTitleKey));
+  const additions=[];
+  for(const so of src){
+    const key=copyTitleKey(so);
+    if(!used.has(key)){additions.push(arrangementCopy(so,dest));used.add(key);}
+  }
+  if(!additions.length){U.menu=null;renderSheet();alert("同名の曲がすでにあります。");return;}
+  const release=enterRecordingInboxEditor();
+  if(!release)return;
+  m.pending=true;
+  try{
+    for(const {copy,edits} of additions){
+      S.songs.push(copy);
+      for(const [table,key,value] of edits)table[key]=value;
+    }
+    U.pick=[];U.markOnly=false;
+    save();await saveNow();
+    if(saveErr)throw Error("save");
+    if(U.menu!==m)return;
+    U.menu={kind:"copy-done",dest,id:additions[0].copy.id,count:additions.length,skip:src.length-additions.length};
+    render();
+  }catch(_){
+    if(U.menu===m)U.menu=null;
+    render();alert("コピーの保存を確認できません。画面を閉じずに保存状況を確認してください。");
+  }finally{release();}
+}
+
 function dupSong(id) {
   if (!id || S.recMode || VIEW() || preview || !recordingInboxCanWrite()) return;
   const src = SONGS().find(x => x.id === id);
@@ -3126,15 +3278,11 @@ function dupSong(id) {
   commitFields();
   // Share only the immutable source workbook. A take has its own arrangement,
   // delivery choice and lyric edits, with no notes, memos or import identity.
-  const copy = {
-    id: uid(), take: nextTake(src), from: src.id, impAt: impOf(src),
-    xlsSourceId: src.xlsSourceId || (src.preparedOriginalSha256 && "sha256-" + src.preparedOriginalSha256) || src.id,
-  };
+  const copy = {id:uid(), take:nextTake(src), from:src.id, impAt:impOf(src)};
+  copyArrangementFields(src,copy);
   for (const field of [
-    "showId", "groupId", "title", "credit", "mark", "sig",
-    "deliveryGroupId", "memberDeliveryOverride", "nopub", "hidden", "archive", "archived", "recoveredFromOriginalExcel",
-    "xls", "xlsAt", "sheetName", "preparedOriginalSha256", "preparedWorkbookMembers", "useWorkbookArrangement",
-    "blockCells", "blockRows", "blocks", "roster", "micSheet", "micMap", "cols", "lines"
+    "showId", "groupId", "mark",
+    "deliveryGroupId", "memberDeliveryOverride", "nopub", "hidden", "archive", "archived", "recoveredFromOriginalExcel"
   ]) {
     if (src[field] !== undefined) copy[field] = JSON.parse(JSON.stringify(src[field]));
   }
@@ -3943,7 +4091,10 @@ function readBubbles(files, sheetIdx) {
 
 function trimExcelRange(sheet) {
   let row = -1, col = -1;
-  for (const [address, cell] of Object.entries(sheet || {})) {
+  // Avoid a second array of every styled cell on memory-constrained phones.
+  for (const address in sheet) {
+    if (!Object.prototype.hasOwnProperty.call(sheet,address)) continue;
+    const cell = sheet[address];
     if (!/^[A-Z]+[1-9]\d*$/.test(address) || cell.v == null || String(cell.v).trim() === "") continue;
     const at = XLSX.utils.decode_cell(address);
     row = Math.max(row, at.r); col = Math.max(col, at.c);
@@ -3955,6 +4106,10 @@ function trimExcelRange(sheet) {
 async function parseXLSX(file, buf, local) {
   const namesOf = local?.namesOf || splitNames;
   const raw0 = buf || new Uint8Array(await file.arrayBuffer());
+  // Check the same compressed/expanded bounds as original storage, BEFORE
+  // SheetJS allocates the uncompressed files and parses their styles.
+  if (!local?.workbook && !startupExcelWithinBudget(raw0 instanceof Uint8Array ? raw0 : new Uint8Array(raw0)))
+    throw new Error("Excelのサイズまたは内部形式を確認できません。歌割シートだけを別のExcelに保存して選んでください。");
   // cellStyles を付けると、セルの塗りつぶしの色が読める。
   // 歌割表ではワンハーフでカットした箇所をグレーで塗ってあるので、それを歌詞から外す。
   let wb=local?.workbook;
@@ -3964,6 +4119,13 @@ async function parseXLSX(file, buf, local) {
   const sh = wb.Sheets[pickedName];
   if (!sh) throw new Error("先頭のタブを読み取れません。");
   trimExcelRange(sh);
+  // A single stray value at the far corner can expand a tiny workbook into
+  // billions of blank cells. Never truncate a song or silently drop a row.
+  if (sh["!ref"]) {
+    const end = XLSX.utils.decode_range(sh["!ref"]).e;
+    if (end.r >= 20000 || end.c >= 512 || (end.r + 1) * (end.c + 1) > 1500000)
+      throw new Error("歌割のセル範囲が広すぎます（" + sh["!ref"] + "）。表から離れたセルに値が残っていないか確認してください。");
+  }
   const bubbles = readBubbles(wb.files, wb.SheetNames.indexOf(pickedName));
   const isGray = (ri, ci) => {
     const cell = sh[XLSX.utils.encode_cell({ r: ri, c: ci })];
@@ -6244,7 +6406,9 @@ async function originalExcelExportSource(so, context = {}) {
   const packetMatch = async operation => {
     assertActive(); const packet = operation.packet;
     const decode = async file => {
-      const blob = new Blob([Uint8Array.from(atob(file.base64),c => c.charCodeAt(0))]);
+      const binary = atob(file.base64), bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const blob = new Blob([bytes]);
       if (blob.size !== file.size || await startupExcelDigest(blob) !== file.sha256) throw new Error("受信した元Excelの内容が一致しません。");
       return blob;
     };
@@ -6484,7 +6648,9 @@ async function prepareOriginalExcelAttachment(current, packet, {isActive = () =>
       || !/^[A-Za-z0-9+/]*={0,2}$/.test(file.base64)) throw new Error("元Excelの配信内容を確認できません。");
     const binary = atob(file.base64);
     if (btoa(binary) !== file.base64) throw new Error("元Excelの配信内容を確認できません。");
-    const bytes = Uint8Array.from(binary,c => c.charCodeAt(0)), blob = new Blob([bytes]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const blob = new Blob([bytes]);
     if (bytes.length !== file.size || await startupExcelDigest(blob) !== file.sha256) throw new Error("受信した元Excelが原本と一致しません。");
     const prepared = await readOriginalExcel(blob,{bytes});
     if (!prepared) throw new Error("受信した元Excelを読み取れません。");
@@ -7114,9 +7280,10 @@ function viewLive() {
   const fset = fsec ? new Set(linesInSec(s, fsec)) : null;
   const singerFilter = S.recMode ? recordingSingerFilter(s) : "";
   if (!s) {
-    body = `<div style="padding:64px 26px;text-align:center;color:var(--dim);font-size:14px">曲がありません</div>`;
+    body = `<div style="padding:64px 26px;text-align:center;color:var(--dim);font-size:14px">曲がありません
+      ${canCopyLive() && S.shows.some(sw=>sw.id===S.showId) ? '<button class="ghost copy-browse" data-act="copy-browse">＋ 他の公演から曲を追加</button>' : ""}</div>`;
   } else {
-    const allNotes = NOTES();
+    const allNotes = NOTES().map(n => Array.isArray(n.tags) ? n : {...n, tags:[]});
     const hiddenRecLines = S.recMode ? recordingHiddenLineIndexes(s) : new Set();
     const numberedRows = S.recMode ? recordingBarRows(s) : [];
     const preserveInkLayout = S.recMode && recordingLegacyLyricInk(s);
@@ -7707,6 +7874,7 @@ function renderSheet() {
   if (typeof OperationProgress !== "undefined") OperationProgress.sync(U.busy);
   if (typeof NoteVoice !== "undefined") NoteVoice.stop();
   resumeRender();
+  if (U.menu?.kind==="copy-live" && overlay?.copyMenu===U.menu && canCopyLive()) return;
   // A select or Save button can blur the text input while its draft is still
   // open. Keep that form (including IME state) until its menu closes or changes.
   if (U.menu && overlay?.draftMenu === U.menu && overlay.querySelector("[data-save-on-submit]")) { pendingRender = true; return; }
@@ -7714,6 +7882,20 @@ function renderSheet() {
   if (typingNow() && overlay && overlay.contains(document.activeElement)) { pendingRender = true; return; }
   if (overlay) { overlay.remove(); overlay = null; }
 
+  if (U.menu?.kind==="copy-live" || U.menu?.kind==="copy-done") {
+    if (!canCopyLive()) { U.menu=null;return; }
+    const m=U.menu;
+    if (m.kind==="copy-live") {renderSongCopy(m);overlay.copyMenu=m;return;}
+    overlay=document.createElement("div");overlay.className="mask organize-mask";
+    overlay.innerHTML=`<button class="sp" data-act="closemenu" aria-label="閉じる"></button>
+      <div class="sheet organize-sheet" role="dialog" aria-label="コピー完了">
+        <b class="settings-song-title">${h(m.dest.name)} に${m.count}曲を追加しました</b>
+        <p class="note">${m.skip?"同名の"+m.skip+"曲はスキップしました。":""}配信しない設定で保存しました。</p>
+        <button class="primary" data-act="copy-open">追加した曲を開く</button>
+        <button class="ghost" data-act="closemenu">閉じる</button>
+      </div>`;
+    document.body.appendChild(overlay);return;
+  }
   if (U.menu?.kind === "lyric-size" && !VIEW()) {
     const html = lyricSizeSheetHTML(U.menu);
     if (!html) { U.menu = null; return; }
@@ -8105,6 +8287,7 @@ function renderSheet() {
           <button class="ghost" data-act="m-setgroup" data-id="" style="text-align:left;color:var(--dim);${!many && x && !songDeliveryGroupId(x) ? "background:var(--accent);color:#0A0A0A" : ""}">なし（配信しない）</button></div>`
       : `<div class="sec">
           ${many || !x || S.recMode || preview || VIEW() ? "" : B("m-take", "＋ テイクを追加")}
+          ${canCopyLive() && copyLiveSongAllowed(x) ? B("copy-send","別の公演にコピー") : ""}
           ${B("m-mark", (many ? "印を付ける／外す" : ((S.songs.find((y) => y.id === U.menu.id) || {}).mark ? "★ 印を外す" : "★ 印を付ける")))}
           ${many ? "" : B("song-rename", "曲名を変更")}
           ${many ? "" : B("lyric-size", "歌詞の表示範囲を変更")}
@@ -8191,7 +8374,8 @@ ${shows}</div>
         ${VIEW() ? "" : `<button class="ghost" data-act="dupshow" style="margin-top:8px">今のセットリストを複製して新しい公演にする</button>`}
 
       </div>
-      <div class="sec"><h4>曲</h4>${list}
+      <div class="sec"><h4>曲</h4>
+        ${canCopyLive() ? '<button class="ghost copy-browse" data-act="copy-browse">＋ 他の公演から曲を追加</button>' : ""}${list}
         ${song() && !VIEW() ? `<button class="ghost" data-act="dupsong" data-id="${song().id}" style="margin-top:8px">
           ＋ テイクを追加（テイク${nextTake(song())}）</button>
   ` : ""}
@@ -11767,6 +11951,7 @@ function viewSetup() {
       <button class="chip sm" data-act="sorttitle">曲名順</button>
       ${S.songs.some((x) => x.mark) ? `<button class="chip sm" data-act="markonly" style="${U.markOnly ? "background:var(--accent);color:#0A0A0A" : "color:var(--accent)"}">★だけ</button>` : ""}
       ${U.pick.length ? `<button class="chip sm" data-act="pdfpicked" style="background:var(--accent);color:#0A0A0A">${U.pick.length}曲をPDF</button>
+      <button class="chip sm" data-act="copy-picked">別の公演にコピー</button>
       <button class="chip sm" data-act="clearpicked">記録を消す</button>
       <button class="chip sm" data-act="pickgroup">グループ</button>
       <button class="chip sm" data-act="delpicked" style="background:var(--bad);color:#0A0A0A">削除</button>` : ""}
@@ -11798,6 +11983,7 @@ function viewSetup() {
     </section>
     <h4 class="head">${h(activeShow?.name || "公演を選択")}</h4>
     <h4 class="head">セットリスト</h4>
+    ${activeShow && canCopyLive() && !recoveryMaterialShow(activeShow) ? '<button class="ghost copy-browse" data-act="copy-browse">＋ 他の公演から曲を追加</button>' : ""}
     ${cur.length ? bar : ""}
     ${songs}
     ${!activeShow ? `<p class="note">このグループの公演を選択するか、新しい公演を追加してください。</p>` : `<div class="card">
@@ -11880,7 +12066,7 @@ function viewSetup() {
 document.addEventListener('focusin', async event => {
   const field=event.target;
   if (VIEW() || preview || !field || !/^(INPUT|TEXTAREA)$/.test(field.tagName) || field.type==='file' || field.matches?.('[data-private-preparation-token]') || field.closest?.('[data-save-on-submit]') || (field.id === 'memo' && U.sheet && overlay?.contains(field)) || field.readOnly || field.disabled || ['checkbox','radio','button','submit'].includes(field.type)) return;
-  if (field.id === "songmemo") return;
+  if (field.id === "songmemo" || field.closest?.(".copy-live-sheet")) return;
   field.readOnly=true;
   if (await automaticBackupBeforeEdit('text-edit') && field.isConnected) field.readOnly=false;
 });
@@ -12202,6 +12388,20 @@ document.addEventListener("click", async (e) => {
       }
       break;
     case "jump": markRead(song()); U.picker = false; U.songIdx = i; if (S.recMode && SONGS()[i]) { S.rsongId = SONGS()[i].id; U.secView = ""; save(); } render(); break;
+    case "copy-send": if(U.menu?.kind==="song")openSongCopy([U.menu.id]);break;
+    case "copy-picked": openSongCopy(U.pick);break;
+    case "copy-browse": openSongCopy();break;
+    case "copy-apply": await applySongCopy(U.menu);break;
+    case "copy-open": {
+      const m=U.menu;
+      if(m?.kind!=="copy-done"||!canCopyLive()) break;
+      U.menu=null;
+      if(openOwnerLiveShow(m.dest.id)) {
+        U.songIdx=Math.max(0,SONGS().findIndex(so=>so.id===m.id));
+        U.focus="";render();
+      } else {renderSheet();alert("公演は保存済みです。録音や編集を終えてから開いてください。");}
+      break;
+    }
     case "dupsong": dupSong(id); break;
     case "picksong": U.pick = U.pick.includes(id) ? U.pick.filter((x) => x !== id) : U.pick.concat(id); render(); break;
     case "pickall": {
@@ -14052,10 +14252,12 @@ function paintInk() {
   if (cv.width !== w || cv.height !== hgt) { cv.width = w; cv.height = hgt; }
   cv.style.width = w + "px"; cv.style.height = hgt + "px";
   const g = cv.getContext("2d");
+  if (!g) return;
   g.clearRect(0, 0, w, hgt);
   g.lineCap = "round"; g.lineJoin = "round";
   g.save(); g.translate(0, -top);
   strokes.forEach((st) => {
+    if (!st?.p) return;
     g.strokeStyle = st.c; g.lineWidth = st.w;
     g.beginPath();
     for (let i = 0; i < st.p.length; i += 2) {
@@ -14576,13 +14778,42 @@ function importTimeout(promise, ms, message) {
   })]).finally(() => clearTimeout(timer));
 }
 
-// クラウド上の選択ファイルも、前の曲の解析・保存を待たずに読み取りを開始する。
+// Keep the picker alive, but only buffer the current and next file. A settled
+// promise retains its entire ArrayBuffer until the consumer drops it.
 function captureImportFiles(files) {
-  return Array.from(files).sort((a,b) => compareSongTitles(a.name, b.name)).map(file => ({
-    name:file.name,
-    ready:importTimeout(Promise.resolve().then(() => file.arrayBuffer()), 60000,
+  const sorted = Array.from(files).sort((a,b) => compareSongTitles(a.name, b.name));
+  const read = async file => {
+    try {
+      const buffer = await file.arrayBuffer();
+      if (!file.size || buffer.byteLength === file.size) return buffer;
+    } catch (error) {
+      // A transient read from a file provider can fail even though the
+      // selected Blob is still accessible. Never retry denied access.
+      if (error?.name !== "NotReadableError" || typeof FileReader === "undefined") throw error;
+    }
+    const partial = new Error("ファイルを最後まで取得できませんでした。ダウンロード完了後に再選択してください。");
+    if (typeof FileReader === "undefined") throw partial;
+    return new Promise((resolve,reject) => {
+      const reader = new FileReader();
+      reader.onerror = reader.onabort = () => reject(reader.error || partial);
+      reader.onload = () => !file.size || reader.result?.byteLength === file.size ? resolve(reader.result) : reject(partial);
+      reader.readAsArrayBuffer(file);
+    });
+  };
+  const start = file => {
+    if (/\.(xlsx|xlsm|xlsb|xls|csv)$/i.test(file.name) && file.size > 16 * 1024 * 1024)
+      return Promise.resolve({error:new Error("Excelが16MBを超えています。歌割シートだけを別のExcelに保存して選んでください。")});
+    return importTimeout(read(file), 60000,
       "ファイルの取得が完了しませんでした。ファイルアプリでダウンロードしてから再選択してください。")
-      .then(buffer => ({buffer}), error => ({error}))
+      .then(buffer => ({buffer}), error => ({error}));
+  };
+  const pending = sorted.slice(0,2).map(start);
+  return sorted.map((file,index) => ({
+    name:file.name,
+    take() {
+      if (index > 0 && index+1 < sorted.length) pending.push(start(sorted[index+1]));
+      return pending.shift();
+    }
   }));
 }
 
@@ -14634,7 +14865,7 @@ async function loadRecDocs(picked) {
     U.busy = `${i + 1}/${list.length} ${item.name}`; render();
     await new Promise(resolve => setTimeout(resolve, 0));
     try {
-      const result = await item.ready; item.ready = null;
+      const result = await item.take();
       if (result.error) throw result.error;
       if (!result.buffer.byteLength) throw new Error("ファイルが空です。");
       const f = {name:item.name,arrayBuffer:async () => result.buffer};
@@ -14697,11 +14928,15 @@ async function handleFiles(files) {
   try {
     for (let k = 0; k < list.length; k++) {
       const item = list[k];
-      U.busy = `${k + 1}/${list.length} ${item.name}`; render();
+      U.busy = `${k + 1}/${list.length} ${item.name}`;
+      // The progress layer lives outside the song list. Do not rebuild the
+      // entire growing library between files.
+      if (typeof OperationProgress !== "undefined") OperationProgress.sync(U.busy);
+      else render();
       // 複数のExcelを連続解析しても、進捗を描画する時間を確保する。
       await new Promise(resolve => setTimeout(resolve, 0));
       try {
-        const result = await item.ready; item.ready = null;
+        const result = await item.take();
         if (result.error) throw result.error;
         const buf = result.buffer;
         if (!buf.byteLength) throw new Error("ファイルが空です。ダウンロードが完了しているか確認してください。");
@@ -14725,6 +14960,7 @@ async function handleFiles(files) {
             && (x.title === so.title || sigOf(x) === sigOf(so)));
           if (prev && S.notes.some(n => n.songId === prev.id)) copies.push({prev,so});
           // 歌詞は先に保存。元Excelの保管待ちで、残りのファイルを止めない。
+          if (archives.length >= 2) await archives.shift();
           archives.push(importTimeout(storeOriginalExcel(new Blob([buf])), 10000,
             "元Excelの保存を確認できませんでした")
             .then(sourceId => { so.xlsSourceId = sourceId; so.xls = 1; so.xlsAt = Date.now(); })
@@ -14751,6 +14987,14 @@ async function handleFiles(files) {
       U.view = "live"; U.picker = false; U.overview = false;
     }
     save();
+    if (imported && typeof saveNow === "function") {
+      try {
+        await importTimeout(saveNow(), 15000, "保存の確認に時間がかかっています。");
+        if (saveErr) throw new Error("端末の空き容量を確認してください。");
+      } catch (error) {
+        archiveFailed.push("歌割の保存を確認できません。再読み込みせず、この画面を開いたままにしてください。"+fileFailureReason(error));
+      }
+    }
   } finally {
     U.busy = ""; render();
   }
@@ -15789,14 +16033,31 @@ setInterval(() => {
   if (VIEW() && S.pubAt && U.view === "live") render(true);     // 「◯分前」の表示を進める
 }, 60000);
 
-setInterval(() => {
-  if (!recordingInboxCanWrite() || document.hidden || preview) return;
-  // 変わっていれば送る（別の端末とすぐ揃うように）
-  if (VIEW() || backupInFlight || syncing || Date.now() < backupRetryAt || U.sheet || U.menu || U.picker
+// A signature used to decide whether to wake the backup job is not permission
+// to replace data. Full comparison still runs on manual sync and remote changes.
+let idleSignature = new WeakMap();
+function idleBackupTick() {
+  if (!startupCanCommunicate() || document.hidden || preview || previewLoading || VIEW()
+    || !S.ghToken || backupInFlight || syncing || Date.now() < backupRetryAt
+    || U.sheet || U.menu || U.picker || U.busy || U.importing || saving || saveDirty
+    || REC || recordingStartPending || recordingFinalizePending || publishInFlight
+    || (typeof PrivatePreparationUI !== 'undefined' && PrivatePreparationUI.isReceiving())
     || typingNow() || renderPointers.size || Date.now() < scrollingUntil) return;
-  if (S.ghToken && Date.now() - (S.bkAt || 0) > 20000 && bkSignature() !== S.bkHash) doBackup(true);
-  else checkOther();
-}, 30000);
+  if (!S.bkGistId) {
+    if (S.privatePreparations && privatePreparationBackupRequired()) void doBackup(true);
+    return;
+  }
+  if (Date.now() - (S.bkAt || 0) > 20000) {
+    let cached=idleSignature.get(S);
+    if (cached?.revision !== stateRevision) {
+      cached={revision:stateRevision,value:bkSignature()};
+      idleSignature.set(S,cached);
+    }
+    if (cached.value !== S.bkHash) { void doBackup(true); return; }
+  }
+  void checkOther(false, true);
+}
+setInterval(idleBackupTick, 30000);
 
 /* ---- バックアップ ---- */
 const hash32 = (str) => { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return h; };
@@ -15821,7 +16082,7 @@ async function unsqueeze(u8) {
 function backupState() {
   // 同じ歌詞を曲の数だけ持つと、送る量が何倍にも膨らむ。
   // 保存の時と同じように、歌詞は1か所にまとめてから送る。
-  const c = packState(JSON.parse(JSON.stringify(S)));
+  const c = JSON.parse(JSON.stringify(packState(S)));
   delete c.ghToken; delete c.bkPendingParts;
   return c;
 }
@@ -15833,7 +16094,12 @@ const backupSignature = (state) => {
   for (const key of ["bkAt","bkHash","bkSeen","bkGistId","bkError","bkFileAt","editPass"]) delete c[key];
   return hash32(JSON.stringify(c));
 };
-const bkSignature = () => backupSignature(backupState());
+// packState is non-mutating. Do not deep-copy every lyric just to hash it.
+const bkSignature = () => {
+  const packed = {...packState(S)};
+  delete packed.ghToken; delete packed.bkPendingParts;
+  return backupSignature(packed);
+};
 
 async function packBackup(state = backupState(), at = Date.now()) {
   const raw = new TextEncoder().encode(JSON.stringify({ app: "utacheck", ver: APP_VER, at, state }));
@@ -17134,12 +17400,22 @@ function recordingPreservedInTrash(state, song) {
     t.kind === "rec" && Number(t.at) >= Date.now() - TRASH_DAYS * 86400000
       && Array.isArray(t.songs) && t.songs.some(x => x.id === song.id && JSON.stringify(x) === JSON.stringify(song)));
 }
+const idleRemoteCheck = new WeakMap();
 async function readSyncBackup(target) {
   const keyBefore = S.bkKey, tokenBefore = S.ghToken;
   let g;
   try { g = await gh("/gists/" + target); }
   catch (e) { throw cloudReadStageError('GitHub APIのバックアップ一覧取得', e); }
   if (!backupIndexFile(g.files)) throw new Error("クラウドのバックアップを確認できません。送信せずに中止しました。");
+  // Reuse only a previously validated, already-seen revision. Never take
+  // this path for a restore, comparison, manual sync or pre-write check.
+  const version = g.history?.[0]?.version;
+  const idle = arguments[2] === true && !arguments[1] && typeof stateRevision !== 'undefined'
+    && typeof version === 'string' && /^[a-f0-9]{40}$/.test(version);
+  const previous = idle && idleRemoteCheck.get(S);
+  if (idle && previous && previous.target === target && previous.version === version
+    && previous.revision === stateRevision && previous.at <= S.bkSeen
+    && S.ghToken === tokenBefore && S.bkGistId === target) return null;
   const raw = await readCloudBackup(g.files);
   let obj;
   try { obj = await unpackBackup(raw); }
@@ -17164,6 +17440,8 @@ async function readSyncBackup(target) {
     syncComparison = { target, at:Number(obj.at), localShows:(S.shows || []).filter(x => !x.hidden).map(x => x.name || ''), cloudShows:(obj.state.shows || []).filter(x => !x.hidden).map(x => x.name || '') };
     if (typeof download === 'function') download('歌チェック_クラウド確認_' + Date.now() + '.json', JSON.stringify(raw), 'application/json');
   }
+  if (idle && Number(obj.at) <= S.bkSeen && (!S.privatePreparations || privatePreparationReceiptsMatch(obj.state)))
+    idleRemoteCheck.set(S,{target,version,revision:stateRevision,at:Number(obj.at)});
   return obj;
 }
 // その場で両方向に揃える
@@ -17209,7 +17487,9 @@ async function checkOther(strict = false) {
   const target = S.bkGistId, token = S.ghToken;
   syncing = true;
   try {
-    const obj = await readSyncBackup(target, strict);
+    const idle = !strict && arguments[1] === true;
+    const obj = await readSyncBackup(target, strict, idle);
+    if (idle && obj === null) { otherAt = 0; return "current"; }
     if (U.showRecovery || S.bkGistId !== target || S.ghToken !== token) throw new Error("つなぎ先が変わりました。取り込み・送信せずに中止しました。");
     if (S.privatePreparations && !privatePreparationReceiptsMatch(obj.state)) {
       otherAt = Number(obj.at || 0);

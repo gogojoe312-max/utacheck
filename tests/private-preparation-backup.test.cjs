@@ -10,7 +10,7 @@ const receipt=()=>({prepared:{sha256:'b'.repeat(64),type:'live-addition',at:1}})
 function fixture(options={}) {
  const calls=[],alerts=[],timers=[];let writes=0,preflight=0,afterRead=options.afterRead;
  const server={id:TARGET,public:false,files:{'utacheck-backup.json':{content:JSON.stringify({bk:1,z:false,data:'cHJldmlvdXM='})}},...options.server};
- const c=testContext({S:{ghToken:TOKEN,bkGistId:TARGET,bkKey:KEY,bkAt:0,bkSeen:100,bkHash:0,
+ const c=testContext({startupCanCommunicate:()=>true,previewLoading:false,saving:false,saveDirty:false,REC:null,recordingStartPending:false,recordingFinalizePending:false,publishInFlight:false,stateRevision:1,S:{ghToken:TOKEN,bkGistId:TARGET,bkKey:KEY,bkAt:0,bkSeen:100,bkHash:0,
   shows:[{id:'show',name:'Synthetic private rehearsal'}],songs:[{id:'song',title:'Synthetic prepared song',lines:[{t:'PRIVATE_SYNTHETIC_LYRIC'}]}],
   notes:[{id:'note',memo:'Keep later local note'}],rsongs:[],groups:[{id:'private-group',nopub:true}],draws:{keep:[1,2]},recs:{keep:{id:'clip'}},privatePreparations:receipt(),...options.state},
   U:{view:'live'},typingNow:()=>false,renderPointers:new Set(),scrollingUntil:0,preview:null,VIEW:()=>false,APP_VER:'synthetic',startupRecoveryNetworkHold:false,document:{hidden:false},
@@ -30,8 +30,7 @@ function fixture(options={}) {
  vm.runInContext(block('const BACKUP_FILE =', 'async function restoreBackup'),c);
  vm.runInContext(block('let otherAt =', '/* ---- 自分用リンク'),c);
  c.readSyncBackup=async()=>{preflight++;return {app:'utacheck',at:100,state:clone(c.S)}};
- const timerAt=source.indexOf('// 変わっていれば送る'),timerStart=source.lastIndexOf('setInterval(() => {',timerAt),timerEnd=source.indexOf('}, 30000);',timerAt)+'}, 30000);'.length;
- assert(timerStart>=0&&timerEnd>timerStart);vm.runInContext(source.slice(timerStart,timerEnd),c);
+ vm.runInContext(block('let idleSignature =','/* ---- バックアップ ---- */'),c);
  let lastBackup;const doBackup=c.doBackup;c.doBackup=(...args)=>(lastBackup=doBackup(...args));
  return {c,calls,alerts,server,timers,get writes(){return writes},get preflight(){return preflight},get lastBackup(){return lastBackup},run:text=>vm.runInContext(text,c)};
 }
