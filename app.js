@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.123";
+const APP_VER = "16.41.58.124";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -988,7 +988,8 @@ function startupPreservationError(error) {
   failure.name = startupSafeError(error).name;
   return failure;
 }
-function startupReadSummary(value, envelope = false) {
+const startupDecoded = new WeakMap();
+function startupReadSummary(value, envelope = false, keep = false) {
   const result = {status:'present',seq:null,at:null,validJSON:false,validState:false,counts:null};
   if (envelope) {
     result.seq = Number.isSafeInteger(value?.seq) && value.seq >= 0 ? value.seq : null;
@@ -1007,7 +1008,10 @@ function startupReadSummary(value, envelope = false) {
       for(const key of ['memos','staffMemos','draws','recs'])result.counts[key]=decoded[key]===undefined?0:startupStateObject(decoded[key])?Object.keys(decoded[key]).length:null;
       result.counts.planSlots=decoded.plan?.slots===undefined?0:Array.isArray(decoded.plan.slots)?decoded.plan.slots.length:null;
     }
-    try { validateStartupState(decoded); result.validState = true; }
+    try {
+      validateStartupState(decoded); result.validState = true;
+      if (keep && envelope) startupDecoded.set(value,{txt,decoded});
+    }
     catch (error) { result.formatError = startupSafeError(error).code; }
   } catch (_) { /* JSON contents and parse messages remain private. */ }
   return result;
@@ -1028,6 +1032,7 @@ function startupInspectLegacyRelation(snapshot) {
   candidates.sort((a,b) => (b.seq || 0) - (a.seq || 0));
   if (candidates.length === 2 && (candidates[0].seq || 0) === (candidates[1].seq || 0)
       && candidates[0].txt !== candidates[1].txt) return 'unconfirmed';
+  if(candidates[0].txt===snapshot.legacy && startupDecoded.get(candidates[0])?.txt===snapshot.legacy) return 'same';
   try { return startupComparableText(candidates[0].txt) === startupComparableText(snapshot.legacy) ? 'same' : 'different'; }
   catch (_) { return 'unconfirmed'; }
 }
@@ -1038,12 +1043,14 @@ async function readStartupStorage() {
     if (value !== undefined) startupDiagnostic.slots[index] = {status:'present'};
     return value;
   })));
+  const preferred = reads.filter(x=>x.status==='fulfilled' && startupStateObject(x.value))
+    .map(x=>x.value).sort((a,b)=>(Number.isSafeInteger(b.seq)?b.seq:0)-(Number.isSafeInteger(a.seq)?a.seq:0))[0];
   startupDiagnostic.slots = reads.map((read,index) => {
     if (read.status !== 'fulfilled') {
       startupRecordFailure(read.reason,'read-state:' + index);
       return {status:'failed',error:startupSafeError(read.reason)};
     }
-    return read.value === undefined ? {status:'absent'} : startupReadSummary(read.value,true);
+    return read.value === undefined ? {status:'absent'} : startupReadSummary(read.value,true,read.value===preferred);
   });
   let legacy = null, broken = [], failed = reads.some(read => read.status !== 'fulfilled');
   try {
@@ -1144,24 +1151,29 @@ function startupCandidate(snapshot) {
     if (snapshot.broken.length) throw new Error('recovery-originals');
     return {state:JSON.parse(JSON.stringify(S0)),seq:0};
   }
-  const decoded = JSON.parse(txt);
+  const cached = candidates.length && startupDecoded.get(candidates[0]);
+  if (cached) startupDecoded.delete(candidates[0]);
+  const decoded = cached?.txt === txt ? cached.decoded : JSON.parse(txt);
   validateStartupState(decoded);
-  if (candidates.length && snapshot.legacy !== null) {
-    const legacy = JSON.parse(snapshot.legacy);
-    validateStartupState(legacy);
-    const sorted = value => Array.isArray(value) ? value.map(sorted)
-      : startupStateObject(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key,sorted(value[key])])) : value;
-    const currentText = JSON.stringify(sorted(unpackState(JSON.parse(txt))));
-    if (currentText !== JSON.stringify(sorted(unpackState(legacy)))) throw new Error('ambiguous-storage');
-  }
+  if (candidates.length && snapshot.legacy !== null && snapshot.legacy !== txt
+      && startupInspectLegacyRelation(snapshot)!=='same') throw new Error('ambiguous-storage');
   if (!startupHasWork(decoded)) throw new Error('empty-saved-state');
-  return {state:Object.assign(JSON.parse(JSON.stringify(S0)),unpackState(decoded)),seq:candidates[0]?.seq || 0};
+  return {state:Object.assign(JSON.parse(JSON.stringify(S0)),unpackState(decoded,true)),seq:candidates[0]?.seq || 0};
+}
+// Compare the exact envelope structure and key order. The large txt fields are
+// already strings; escaping and joining both generations again spikes memory.
+function sameStartupEnvelope(left,right) {
+  if (left===right) return true;
+  if (!left || !right || typeof left!=='object'||typeof right!=='object'
+      || Array.isArray(left)!==Array.isArray(right)) return false;
+  const a=Object.keys(left),b=Object.keys(right);
+  return a.length===b.length && a.every((key,i)=>key===b[i] && sameStartupEnvelope(left[key],right[key]));
 }
 async function preserveStartupStorage(snapshot) {
   // Exact raw envelopes are retained under an immutable, content-addressed key.
   // No state slot or legacy/broken key is modified by this transaction.
-  const raw = JSON.stringify({slots:snapshot.slots,legacy:snapshot.legacy});
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  const expected = {slots:snapshot.slots,legacy:snapshot.legacy};
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(expected)));
   const key = 'preserved:startup:v1:' + Array.from(new Uint8Array(digest),x => x.toString(16).padStart(2,'0')).join('');
   const database = await db();
   if (startupPhase !== 'loading') throw new Error('startup-stopped');
@@ -1178,9 +1190,9 @@ async function preserveStartupStorage(snapshot) {
       try {
         if (startupPhase !== 'loading') return fail();
         const current = {slots:requests.slice(0,2).map(q => q.result === undefined ? {present:false} : {present:true,value:q.result}),legacy:localStorage.getItem(KEY)};
-        if (JSON.stringify(current) !== raw) return fail();
+        if (!sameStartupEnvelope(current,expected)) return fail();
         if (requests[2].result !== undefined) {
-          if (JSON.stringify(requests[2].result) !== raw) return fail();
+          if (!sameStartupEnvelope(requests[2].result,expected)) return fail();
         } else if (snapshot.slots.some(slot => slot.present) || snapshot.legacy !== null) store.add(current,key);
       } catch (error) { fail(error); }
     };
@@ -1247,20 +1259,21 @@ function blockStartup(error) {
       if (!panel.querySelector?.('#startup-file-input')) panel.innerHTML = markup + localRecovery + inspection + fileInspection;
     }
   }
-  if(typeof startupAutomaticLocalRecovery==='function')Promise.resolve().then(()=>startupAutomaticLocalRecovery()).catch(()=>{});
+  if(!(typeof ownerLightMode==='function'&&ownerLightMode())&&typeof startupAutomaticLocalRecovery==='function')Promise.resolve().then(()=>startupAutomaticLocalRecovery()).catch(()=>{});
 }
 async function loadRaw() {
+  const decoded = arguments[0] === true;
   // まずIndexedDB。新しい方を採り、読めなければ古い方。
   try {
     const a = await idbGet("state:0"), b = await idbGet("state:1");
     idbOK = true;
     const cands = [a, b].filter((x) => x && x.txt).sort((x, y) => (y.seq || 0) - (x.seq || 0));
     for (const c of cands) {
-      try { JSON.parse(c.txt); saveSeq = Math.max(saveSeq, c.seq || 0); return c.txt; }
+      try { const value=JSON.parse(c.txt); saveSeq = Math.max(saveSeq, c.seq || 0); return decoded ? value : c.txt; }
       catch (e) { /* 壊れていたら次 */ }
     }
   } catch (e) { idbOK = false; }
-  try { return localStorage.getItem(KEY); } catch (e) { return null; }
+  try { const value=localStorage.getItem(KEY); return decoded && value!==null ? JSON.parse(value) : value; } catch (e) { return null; }
 }
 let normalStartupInitialized = false;
 let booted = false;      // 起動の読み込みが済んだか
@@ -1297,7 +1310,7 @@ async function load() {
       snapshot = entry ? await memberStartupRead(readStartupStorage()) : await readStartupStorage();
       recoveryHold = entry ? await memberStartupRead(idbGet('recovery:network-hold:v1')) : await idbGet('recovery:network-hold:v1');
     }
-    startupOriginalSnapshotRaw=JSON.stringify({slots:snapshot.slots,legacy:snapshot.legacy});
+    startupOriginalSnapshotRaw=null;
     if (entry && recoveryHold !== undefined) return beginMemberSession(entry);
     const emptyEditor = recoveryHold === undefined && snapshot.legacy === null && !snapshot.broken.length &&
       snapshot.slots.every(slot => !slot.present);
@@ -1350,6 +1363,12 @@ async function load() {
     if (startupDiagnostic.preservation === 'attempting') startupDiagnostic.preservation = 'failed';
     startupRecordFailure(error);
     S = original;
+    // The automatic recovery comparator needs the two exact envelopes only
+    // on a failed start. Never pin the editor's entire history in a live tab.
+    if (snapshot) {
+      try { startupOriginalSnapshotRaw=JSON.stringify({slots:snapshot.slots,legacy:snapshot.legacy}); }
+      catch (_) { startupOriginalSnapshotRaw=null; }
+    }
     // A home-screen launch can lose its fragment. Only a consistent saved
     // viewer identity may recover that route without an explicit link.
     if (!entry && snapshot && !recoveryHold && typeof MemberLinkSession !== 'undefined' &&
@@ -2953,8 +2972,14 @@ function packState(src) {
   c.songs = (src.songs || []).map((x) => {
     const y = Object.assign({}, x);
     const k = JSON.stringify(x.lines || []);
-    let i = seen.get(k);
-    if (i == null) { i = lib.length; lib.push(x.lines || []); seen.set(k, i); }
+    let key = k.length;
+    for (let j=0;j<k.length;j+=Math.max(1,k.length>>>6)) key=Math.imul(key^k.charCodeAt(j),16777619);
+    const bucket=seen.get(key);
+    let i = bucket?.find(index => lib[index]===x.lines || JSON.stringify(lib[index])===k);
+    if (i == null) {
+      i = lib.length; lib.push(x.lines || []);
+      if (bucket) bucket.push(i); else seen.set(key,[i]);
+    }
     delete y.lines; y.L = i;
     return y;
   });
@@ -2963,11 +2988,16 @@ function packState(src) {
 }
 function unpackState(o) {
   if (!o || !Array.isArray(o.songLib)) return o;
+  // Only an exclusively owned JSON.parse result can donate its first copy.
+  // Subsequent shows always receive independent, deep copies.
+  const owned = arguments[1] === true ? new Set() : null;
   const lib = o.songLib;
   o.songs = (o.songs || []).map((x) => {
     const y = Object.assign({}, x);
     if (y.L != null) {
-      y.lines = JSON.parse(JSON.stringify(lib[y.L] || []));
+      const rows = lib[y.L] || [];
+      if (owned && !owned.has(y.L)) { owned.add(y.L); y.lines = rows; }
+      else y.lines = JSON.parse(JSON.stringify(rows));
       delete y.L;
     }
     if (!Array.isArray(y.lines)) y.lines = [];
@@ -4837,7 +4867,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) { if (VIEW()) markRead(song()); if (memberReaderActive()) saveMemberCache(); return; }
   keepAwake();
   // ホーム画面から開き直した時に、待たずに最新を取りに行く
-  if (S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
+  if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
   if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
     navigator.serviceWorker.getRegistration().then((r) => { if (r) r.update(); }).catch(() => {});
   }
@@ -4865,8 +4895,8 @@ window.addEventListener("unhandledrejection", (e) => {
 window.addEventListener("pageshow", () => {
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   keepLinkInURL();
-  if (S.ghToken && S.bkGistId) checkOther();
-  if (S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
+  if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.ghToken && S.bkGistId) checkOther();
+  if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
 });
 document.addEventListener("pointerdown", keepAwake, true);
 
@@ -9813,6 +9843,9 @@ function viewAbsent() {
 /* ---- レコーディングの設定 ---- */
 // Shared settings renderers only describe existing state; they never migrate or delete data.
 function storageSettingsHTML() {
+  if (!saveErr && !arguments[0] && typeof document!=='undefined' && document.addEventListener) {
+    return '<details class="practice-tools card" data-settings-panel="storage" data-storage-lazy><summary>保存容量・以前の保存データ</summary></details>';
+  }
   return `
     <details class="practice-tools card" data-settings-panel="storage" ${saveErr ? "open" : ""}><summary>${saveErr ? "保存できていません・保存領域を確認" : "保存容量・以前の保存データ"}</summary>
       ${(() => {
@@ -9829,7 +9862,7 @@ function storageSettingsHTML() {
             if (k.indexOf(KEY + ":broken:") === 0) {
               const at = Number(k.split(":broken:")[1] || 0);
               let n = null;
-              try { const o = unpackState(JSON.parse(v)); n = { sh: (o.shows || []).length, sg: (o.songs || []).length, nt: (o.notes || []).length }; }
+              try { const o = JSON.parse(v); n = { sh: (o.shows || []).length, sg: (o.songs || []).length, nt: (o.notes || []).length }; }
               catch (e) { /* 読めなくても大きさは分かる */ }
               stray.push({ k, at, b, n });
             }
@@ -9866,6 +9899,14 @@ function storageSettingsHTML() {
     </details>`;
 }
 
+document.addEventListener('toggle',event=>{
+  const el=event.target;
+  if(!el?.open||!el.matches?.('details[data-storage-lazy]')||!el.isConnected)return;
+  const content=document.createElement('template');
+  content.innerHTML=storageSettingsHTML(true).trim();
+  el.removeAttribute('data-storage-lazy');
+  el.replaceChildren(...content.content.firstElementChild.childNodes);
+},true);
 function practiceToolsSettingsHTML() {
   return `<h4 class="head">練習ツール</h4>
     <details class="practice-tools card" data-settings-panel="practice"><summary>鍵盤・メトロノーム</summary>
@@ -9877,7 +9918,8 @@ function practiceToolsSettingsHTML() {
 }
 
 function backupSettingsHTML() {
-  const status = startupRecoveryNetworkHold ? "クラウド保存・他端末同期は停止中。ファイルに保存できます。" + (S.bkError ? " 前回の保存：" + S.bkError : "")
+  const status = typeof ownerLightMode==='function' && ownerLightMode() ? '軽量モードのため自動バックアップは休止中です。'
+    : startupRecoveryNetworkHold ? "クラウド保存・他端末同期は停止中。ファイルに保存できます。" + (S.bkError ? " 前回の保存：" + S.bkError : "")
     : backupInFlight ? "バックアップ中…" : S.bkError ? "クラウド保存に失敗しました：" + S.bkError
     : !S.ghToken ? "クラウド未接続。ファイルで保存できます。"
     : S.bkAt ? "クラウド保存：" + new Date(S.bkAt).toLocaleString("ja-JP") + (bkSignature() !== S.bkHash ? "（未保存の変更あり）" : "")
@@ -15735,7 +15777,7 @@ async function gistPush(gid, force) {
 // 送りすぎるとGitHubの上限に当たるので、最初の変更で予約した時刻にまとめて送る。
 let lastPushAt = 0, limitedAt = "";
 function schedulePush() {
-  if (!recordingInboxCanWrite()) return;
+  if ((typeof ownerLightMode==='function' && ownerLightMode()) || !recordingInboxCanWrite()) return;
   if (!S.ghToken || !S.autoPub || !S.groups.some((g) => g.gistId)) return;
   // Keep the earliest send and any server-requested retry deadline.
   if (pushTimer !== null) return;
@@ -15899,6 +15941,7 @@ function queuePublication(work) {
   return result;
 }
 async function doPush(silent) {
+  if(silent===true && typeof ownerLightMode==='function' && ownerLightMode())return false;
   if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate()
     &&!(typeof RecoveryDelivery!=='undefined'&&RecoveryDelivery.hasResumed()))return false;
   // Timer requests coalesce; explicit sends wait their turn and build fresh data.
@@ -15979,7 +16022,7 @@ async function publishGroups(silent) {
 }
 
 window.addEventListener("online", () => {
-  if (document.hidden || preview || !recordingInboxCanWrite() || VIEW() || !S.autoPub || !S.ghToken
+  if ((typeof ownerLightMode==='function' && ownerLightMode()) || document.hidden || preview || !recordingInboxCanWrite() || VIEW() || !S.autoPub || !S.ghToken
       || !S.groups.some(g => g.gistId) || pushTimer || publishInFlight) return;
   if (Date.now() - lastPushAt >= 8000 && hasPending()) doPush(true);
 });
@@ -16003,6 +16046,7 @@ function hasPending() {
 
 // アプリを開いている間、自動でやりとりする
 setInterval(() => {
+  if (typeof ownerLightMode==='function' && ownerLightMode()) return;
   if (document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   const memberPicker = U.picker && S.src && typeof VIEW === "function" && VIEW();
@@ -16037,7 +16081,7 @@ setInterval(() => {
 // to replace data. Full comparison still runs on manual sync and remote changes.
 let idleSignature = new WeakMap();
 function idleBackupTick() {
-  if (!startupCanCommunicate() || document.hidden || preview || previewLoading || VIEW()
+  if ((typeof ownerLightMode==='function' && ownerLightMode()) || !startupCanCommunicate() || document.hidden || preview || previewLoading || VIEW()
     || !S.ghToken || backupInFlight || syncing || Date.now() < backupRetryAt
     || U.sheet || U.menu || U.picker || U.busy || U.importing || saving || saveDirty
     || REC || recordingStartPending || recordingFinalizePending || publishInFlight
@@ -17639,8 +17683,65 @@ function copyText(t, msg) {
   ta.select(); document.execCommand("copy"); ta.remove(); done();
 }
 
+// Only this tab's unfinished owner session is relevant. Never store a lyric,
+// credential, URL, or a delivery preference in the restart marker.
+let lightOwner=false;
+function ownerLightMode() { return lightOwner && !memberReaderActive(); }
+function watchOwnerPage(){
+  if (initialMemberEntry || /^#[ge]=/.test(location.hash)) return;
+  const key='utacheck:owner-live-tab:v1';
+  try {
+    const url = new URL(location.href);
+    const age=Date.now()-Number(sessionStorage.getItem(key));
+    const reload=performance.getEntriesByType?.('navigation')?.[0]?.type==='reload';
+    lightOwner=url.searchParams.get('safe')==='1'||(reload && age>=0 && age<90000);
+  }catch(_){
+    lightOwner=/(?:^|[?&])safe=1(?:&|$)/.test(location.search||'');
+  }
+  const mark=()=>{
+    try{
+      if(document.hidden||memberReaderActive()||startupPhase==='blocked'||recordingInboxStale||
+        (startupPhase==='ready'&&S.viewer)) sessionStorage.removeItem(key);
+      else sessionStorage.setItem(key,String(Date.now()));
+    }catch(_){}
+  };
+  mark();
+  setInterval(mark,30000);
+  document.addEventListener('visibilitychange',mark);
+  window.addEventListener('pageshow',mark);
+  window.addEventListener('pagehide',()=>{try{sessionStorage.removeItem(key);}catch(_){}});
+}
+function offerNormalReopen(){
+  if(!ownerLightMode()||S.viewer||!recordingInboxCanWrite())return;
+  const bar=document.createElement('div'),btn=document.createElement('button');
+  bar.id='safe-mode-banner';
+  bar.setAttribute('role','status');
+  bar.textContent='軽量モード・自動送受信を休止中';
+  btn.type='button';btn.textContent='通常に戻す';
+  btn.onclick=async()=>{
+    if (!recordingInboxCanWrite()||preview||U.sheet||U.menu||U.busy||U.importing||REC
+      ||recordingStartPending||recordingFinalizePending||PT.on||micStream||typingNow()){
+      alert('入力や録音を終えてから通常に戻してください。');return;
+    }
+    btn.disabled=true;
+    try{
+      await saveNow();
+      if(saveErr||saving||saveDirty||!recordingInboxCanWrite())throw Error('pending');
+      const url=new URL(location.href);
+      url.searchParams.delete('safe');
+      history.replaceState(history.state,'',url);
+      lightOwner=false;bar.remove();document.documentElement.classList.remove('owner-light');
+      // No reload or state replacement. Normal background timers resume, and
+      // the existing owner hold, delivery settings and edit guards still apply.
+      render(true);
+    }catch(_){btn.disabled=false;alert('通常に戻せませんでした。保存状況を確認してください。');}
+  };
+  bar.appendChild(btn);document.body.appendChild(bar);
+  document.documentElement.classList.add('owner-light');
+}
 /* ---------------- boot ---------------- */
 (async () => {
+  if(typeof watchOwnerPage==='function')watchOwnerPage();
   if (!await recordingInboxBeforeBoot()) return;
   if (await load() === false) return;
   if (document.readyState === 'loading') await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
@@ -17652,6 +17753,7 @@ function copyText(t, msg) {
   }
   if (typeof window.PTLink?.cfg === 'function') window.PTLink.cfg();
   booted = true;
+  if (S.viewer && typeof ownerLightMode==='function') lightOwner=false;
   if (typeof VerifiedEditBackup !== 'undefined' && !VIEW() && !preview && !S.groups.some(g => String(g.name || '').normalize('NFKC').replace(/\s/g,'') === '配信しない')) {
     if (await automaticBackupBeforeEdit('private-group-initialization')) ensurePersonalPrivateGroup();
   }
@@ -17662,9 +17764,11 @@ function copyText(t, msg) {
   if (VIEW()) restoreViewerMember();
   // Keep the original localStorage copy for recovery after a successful import.
   render(); normalStartupInitialized = true;
-  if(startupRecoveryNetworkHold&&startupRecoverySourceKind==='local-excel')void recoveryInspectOriginalBackup();
+  if(typeof offerNormalReopen==='function')offerNormalReopen();
+  const light = typeof ownerLightMode==='function' && ownerLightMode();
+  if(!light&&startupRecoveryNetworkHold&&startupRecoverySourceKind==='local-excel')void recoveryInspectOriginalBackup();
   if(startupRecoveryNetworkHold){const notice=document.createElement('div');notice.id='recovery-network-notice';notice.textContent=S.recoveryDelivery?.version===2&&S.recoveryDelivery?.targets?.length?'確認した既存先のみ配信を再開できます。原本保持・バックアップと他端末同期は停止中です。':startupRecoverySourceKind==='cloud-backup'?'元のGitHubバックアップから公演・曲・指摘を再開しました。現在の作業と原ファイルを保全し、自動送受信は停止中です。':startupRecoverySourceKind==='local-excel'?'元Excel救出'+(startupRecoveryExcelSummary?' '+startupRecoveryExcelSummary.read+' / '+startupRecoveryExcelSummary.total+'資料':'')+'。元公演との対応・過去の指摘や管理メモ等は未回復です。原本保持・同期停止中です。':['local-publication','cloud-publication'].includes(startupRecoverySourceKind)?'配信コピーから公演・曲・指摘などを部分復旧しました。配信外の管理メモ・録音管理などは未回復です。元ファイルを保持し、自動送受信は停止中です。':'端末内の復元内容で再開しました。自動送受信は停止中です。';notice.hidden=true;notice.setAttribute('role','status');notice.style.cssText='position:fixed;bottom:0;left:0;right:0;z-index:99999;background:#283A52;color:white;padding:10px;text-align:center;font-size:12px;pointer-events:none';document.body.appendChild(notice);}
-  if(!startupRecoveryNetworkHold){
+  if(!light&&!startupRecoveryNetworkHold){
     if (/^#[ge]=/.test(location.hash)) void importFromLink();
     else void syncSetlist(false);
   }
@@ -17736,7 +17840,7 @@ const recordingInboxLocal = RecordingInbox.createLocalAdapter({
 const recordingInbox = RecordingInbox.create({
   storage:localStorage,
   local:recordingInboxLocal,
-  canPoll:() => startupCanCommunicate() && booted && !bootErr && !VIEW() && !preview && !document.hidden && !recordingInboxGate.activeEditors,
+  canPoll:() => !(typeof ownerLightMode==='function' && ownerLightMode()) && startupCanCommunicate() && booted && !bootErr && !VIEW() && !preview && !document.hidden && !recordingInboxGate.activeEditors,
   onStatus:value => {
     recordingInboxStatus = value;
     const el = document.querySelector('[data-recording-inbox-status]');
@@ -17843,9 +17947,9 @@ async function initializeRecordingInboxOwner(transition = null) {
     recordingInboxOwner = RecordingInboxOwnership.create({
       locks:navigator.locks,
       reloadLatest:async ({isCurrent}) => {
-        const raw = await loadRaw();
+        const raw = transition ? await loadRaw() : await loadRaw(true);
         if (!raw || !isCurrent() || saving || recordingInboxWriters) return false;
-        const latest = unpackState(JSON.parse(raw));
+        const latest = transition ? JSON.parse(raw) : raw;
         if (!latest || !Array.isArray(latest.groups) || !Array.isArray(latest.songs)) return false;
         // A running editor has already normalized this exact saved generation.
         // Replacing it with the unnormalized disk copy would drop generated
@@ -17858,7 +17962,9 @@ async function initializeRecordingInboxOwner(transition = null) {
         }
         // Ownership is granted only on this fresh boot; stale work cannot resume.
         clearTimeout(saveTimer); saveTimer = null; savePend = null; saveDirty = false;
-        Object.keys(S).forEach(key => delete S[key]); Object.assign(S, JSON.parse(JSON.stringify(S0)), latest);
+        // The editor remains inert (startupPhase === 'loading'). load() reads
+        // both generations under this same lock before allowing any write.
+        if (startupPhase !== 'loading') return false;
         touched = false;
         return isCurrent();
       },

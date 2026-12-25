@@ -6,6 +6,13 @@
  let credentialLoaded=false,dedicatedToken=null,receiptAccess=false,connectionBlocked=false,connectionPending=false;
  const sourceToken=()=>dedicatedToken||S.ghToken;
  const readSource=options=>PrivatePreparationSource.read(options);
+ const lightMode=()=>typeof ownerLightMode==='function'&&ownerLightMode();
+ // Use the parsed, still-packed durable slot. Expanding the entire song library
+ // or parsing the same slot twice is unnecessary for a read-only observation.
+ async function savedPacket(){
+  const saved=await loadRaw(true);
+  return typeof saved==='string'?JSON.parse(saved):saved;
+ }
  const resultWriter=()=>receiptAccess?dedicatedToken:S.ghToken;
  const validReadToken=token=>typeof token==='string'&&/^github_pat_[A-Za-z0-9_]{20,300}$/.test(token);
  async function loadCredential(){
@@ -88,6 +95,8 @@
   return (sourceStamp?"配信資料の作成日時 "+sourceStamp+" ｜ ":"")+label;
  }
  function preparationText(){
+  if(lightMode()&&status.kind==='waiting')return '軽量モードでは保存済みの資料を使います。「再確認」で新着を確認できます。';
+  if(lightMode()&&status.kind==='connected')return '本人用の接続を保存しました。「再確認」で新着を確認できます。';
   if(typeof S!=='undefined'&&S.recMode){
    if(status.code==='HTTP_429'||status.code==='RATE_LIMITED')return '自動受信は一時停止中です。REC資料は直接追加できます。';
    if(status.code==='LOCAL_SAVE_UNCONFIRMED'&&held)return '録音用の登録を保留しました。既存の記録は保持しています。';
@@ -176,7 +185,7 @@
    if(!registered()||applying||U.menu||U.sheet||REC||recordingStartPending||recordingFinalizePending){
     root.alert('録音用の保存を確認できません。'+(waitingReason()?waitingText(waitingReason()):statusText()));return;
    }
-   const saved=JSON.parse(await loadRaw());
+   const saved=await savedPacket();
    if(!valid()||!registered()||saved.privatePreparations?.[op.id]?.sha256!==op.sha256||
     !saved.rsongs?.some(s=>s.id===id&&s.groupId===op.packet.group.id&&s.lines?.length))throw failure('SAVE_UNVERIFIED');
    U.recArtistFilter='';render(true);
@@ -764,17 +773,17 @@
   });
   return visible?'LIVE_RENDERED':'LIVE_SAVED';
  }
+ const renderedChecks=new WeakMap();
  async function reportResults(manifest,sourceSha,outcomes={}){
   if(!root.PreparationResults)return;
   // Separate the existing editor result credential from a device's read-only credential.
   // Always verify the account and private repository in PreparationResults.write.
   const writer=resultWriter();
   try{
-   const startToken=sourceToken();
+   const startToken=sourceToken(),editor=S,context=idleContext();
    const activeReport=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&!VIEW()&&!preview&&sourceToken()===startToken&&resultWriter()===writer;
    if(!activeReport())return;
-   const savedRaw=await loadRaw();if(!activeReport())return;
-   const state=JSON.parse(savedRaw);
+   let state=await savedPacket();if(!activeReport())return;
    if(JSON.stringify(state.privatePreparations||{})!==JSON.stringify(S.privatePreparations||{})||JSON.stringify(state.recordingUpdateHeads||{})!==JSON.stringify(S.recordingUpdateHeads||{}))throw failure('RESULT_SAVE_UNVERIFIED');
    let box=await idbGet(resultKey);
    if(box&&(!/^device-[a-f0-9]{32}$/.test(box.clientId)||!Number.isSafeInteger(box.sequence)||box.sequence<0))throw failure('RESULT_STORAGE_UNVERIFIED');
@@ -814,6 +823,16 @@
      }else if(readable&&songs.every(x=>refs.has(x.id))&&!outcomes[op.id])result.code='REC_REFERENCE_ONLY';
     }
    }
+   // Do not retain the decoded library during asynchronous network writes.
+   state=null;
+   const confirmed=()=>{
+    if(activeReport()&&editor===S&&context===idleContext()&&resultDelivery.status==='confirmed'){
+     if(U.view==='live'&&!S.recMode&&liveOps.some(op=>op.packet.show.id===S.showId&&
+       liveResults.some(x=>x.id===op.id&&x.status==='applied'&&/LIVE_RENDERED$/.test(x.code))))
+      renderedChecks.set(S,{sourceSha,context,writer});
+     return context;
+    }
+   };
    if(liveOps.length&&!displayBusy){
     // Retain only result metadata plus standalone LIVE rows. The REC comparison
     // depends on its own packets, so request a fresh report on the next full read.
@@ -825,12 +844,12 @@
    const identity={...report};delete identity.sequence;delete identity.observedAt;
    const digest=await PrivatePreparation.digest(identity);
    if(box.digest!==digest){box={clientId:box.clientId,sequence:box.sequence+1,digest,report};await idbPut(resultKey,box);if(JSON.stringify(await idbGet(resultKey))!==JSON.stringify(box))throw failure('RESULT_STORAGE_UNVERIFIED');}
-   if(box.confirmed===box.digest){resultDelivery={status:'confirmed',path:'utacheck/results/'+box.clientId+'.json',sequence:box.sequence};refreshResults();return;}
+   if(box.confirmed===box.digest){resultDelivery={status:'confirmed',path:'utacheck/results/'+box.clientId+'.json',sequence:box.sequence};refreshResults();return confirmed();}
    if(!activeReport())return;
    const response=await root.PreparationResults.write({report:box.report,token:writer,isActive:activeReport});
    if(!activeReport())return;
    resultDelivery=response;
-   if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);}
+   if(response.status==='confirmed'){box.confirmed=box.digest;await idbPut(resultKey,box);refreshResults();return confirmed();}
   }catch(error){resultDelivery={status:'pending',code:error.preparationCode||'RESULT_STORAGE_UNVERIFIED'};}
   refreshResults();
  }
@@ -854,6 +873,7 @@
  }
  let retryAt=0,delay=0;
  async function receive(force=false){
+  if(!force&&!manualPending&&lightMode())return {status:'deferred',reason:'light-mode'};
   if(Date.now()<retryAt)return {status:'throttled'};
   if(connectionPending)return {status:'busy'};
   if(force){manualPending=true;keepCurrentShow();}
@@ -964,8 +984,9 @@
    }
    // Previously imported shows need a durable readback too. Do it before
    // unrelated REC sessions or original workbooks can interrupt this pass.
+   let checkedContext;
    if(!S.recMode&&!lastLiveSource&&manifest.operations.some(op=>privateLive(op)&&S.shows.some(s=>s.id===op.packet.show.id))){
-    await reportResults(manifest,source.sourceSha);
+    checkedContext=await reportResults(manifest,source.sourceSha);
    }
    const unapplied=[];
    for(const op of manifest.operations){
@@ -1000,7 +1021,7 @@
    if(!pending.length&&early.size)return {status:'applied',count:early.size,conflicts:0};
    if(!pending.length){
     setStatus({kind:'current',sourceSha:source.sourceSha,originals:originalSummary(manifest)});
-    await reportResults(manifest,source.sourceSha);
+    if(checkedContext!==idleContext())await reportResults(manifest,source.sourceSha);
     if(!referenceOnly&&!unapplied.length&&ready()&&!saveErr&&sourceToken()===token&&context===idleContext()&&resultDelivery.status!=='pending')
      idleAudit={sha:source.sourceSha,token,context,status,at:Date.now()};
     return {status:'current'};
@@ -1229,15 +1250,18 @@
  // Screen changes after reception should not have to wait for another full download.
  let lastLiveSource=null,reportTimer=null,displayBusy=false;
  function queueDisplay(retries=0){
-  if(!lastLiveSource||document.hidden||typeof S==='undefined'||S.recMode)return;
+  if(lightMode()||!lastLiveSource||document.hidden||typeof S==='undefined'||S.recMode)return;
   clearTimeout(reportTimer);
   reportTimer=setTimeout(async()=>{
    const src=lastLiveSource;
-   if(!src||src.token!==sourceToken()||U.view!=='live'||!src.manifest.operations.some(op=>op.packet?.show?.id===S.showId))return;
+   if(lightMode()||!src||src.token!==sourceToken()||U.view!=='live'||!src.manifest.operations.some(op=>op.packet?.show?.id===S.showId))return;
    if(running||displayBusy||!ready()){
     if(retries<30&&(running||displayBusy||['saving','interaction'].includes(waitingReason())))queueDisplay(retries+1);
     return;
    }
+   const previous=renderedChecks.get(S);
+   if(previous&&previous.sourceSha===src.sha&&previous.context===idleContext()&&previous.writer===resultWriter()
+    &&resultDelivery.status==='confirmed'&&!saveErr&&!saveDirty)return;
    displayBusy=true;
    try{await reportResults(src.manifest,src.sha,src.outcomes)}finally{displayBusy=false}
   },950)
@@ -1245,5 +1269,5 @@
  document.addEventListener('click',()=>queueDisplay(),true);
  document.addEventListener('visibilitychange',()=>queueDisplay());
  function start(){if(started)return;started=true;setInterval(()=>{void receive();},10000);setTimeout(()=>{void receive();},1200);navigator.serviceWorker?.addEventListener?.('controllerchange',()=>{lastAttempt=0;void receive();});window.addEventListener('online',()=>{lastAttempt=0;void receive();});document.addEventListener('visibilitychange',()=>{if(!document.hidden){lastAttempt=0;void receive();}});}
- root.PrivatePreparationUI=Object.freeze({settingsHTML,accessHTML,receive,readOriginalExcelPackets,importFile,connectReadCredential,start,isReceiving:()=>running,isApplying:()=>applying,getStatus:()=>({...status}),getResultStatus:()=>({...resultDelivery})});start();
+ root.PrivatePreparationUI=Object.freeze({settingsHTML,accessHTML,receive,readOriginalExcelPackets,importFile,connectReadCredential,start,isReceiving:()=>running||displayBusy,isApplying:()=>applying,getStatus:()=>({...status}),getResultStatus:()=>({...resultDelivery})});start();
 })(globalThis);

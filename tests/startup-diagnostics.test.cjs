@@ -172,3 +172,34 @@ test('protection panel is separate static text; only its browser scroll default 
   assert.deepEqual(f.writes,[]);safe(f);
 });
 
+test('successful opening does not retain redundant startup generations, and takes stay independent',async()=>{
+  const packed={...work,songs:[{id:'one',L:0},{id:'two',L:0}],songLib:[[{t:'合成',parts:['a']}]]};
+  const txt=JSON.stringify(packed),f=fixture({values:[{seq:10,at:1,txt},{seq:9,at:1,txt:JSON.stringify(work)}]});
+  let parses=0;
+  f.c.JSON={parse(text){if(text===txt)parses++;return JSON.parse(text)},stringify:JSON.stringify};
+  assert.equal(await f.c.load(),true);
+  assert.equal(parses,1);
+  assert.equal(f.c.startupOriginalSnapshotRaw,null);
+  const [one,two]=f.c.S.songs;
+  one.lines[0].parts.push('b');
+  assert.deepEqual(clone(two.lines[0].parts),['a']);
+  assert.equal(f.records.get(f.writes[0]).slots[0].value.txt,txt);
+  safe(f);
+});
+test('a changed generation cannot slip through the optimized envelope comparison',async()=>{
+  const f=fixture(),db=f.c.db;
+  f.c.db=async()=>{f.records.get('state:0').txt+=' ';return db();};
+  assert.equal(await f.c.load(),false);
+  assert.equal(f.diagnostic().preservation,'failed');
+  assert.deepEqual(f.writes,[]);
+});
+test('an interrupted recent owner reload uses light mode; normal, stale and member starts do not',()=>{
+  for(const [age,kind,hash,expected] of [[900,'reload','',true],[120000,'reload','',false],[900,'navigate','',false],[900,'reload','#g=example',false]]){
+    const c=vm.createContext({URL,location:{href:'https://example.test/'+hash,hash},initialMemberEntry:null,
+      performance:{getEntriesByType:()=>[{type:kind}]},sessionStorage:{getItem:()=>String(Date.now()-age),setItem(){}},
+      window:{addEventListener(){}},document:{addEventListener(){}},memberReaderActive:()=>false,startupPhase:'loading',recordingInboxStale:false,setInterval(){}});
+    vm.runInContext(block('let lightOwner=false;', 'function offerNormalReopen()'),c);
+    c.watchOwnerPage();
+    assert.equal(c.ownerLightMode(),expected);
+  }
+});

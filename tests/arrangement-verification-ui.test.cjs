@@ -42,3 +42,47 @@ test('a lost in-memory cut is detected and repaired even without a state revisio
  delete f.c.S.songs[0].lines[1].cut;assert.equal(f.c.stateRevision,revision);
  await f.check();assert.equal(f.c.S.songs[0].lines[1].cut,1);assert.equal(f.status().saved,true);assert.equal(f.status().display,true);
 });
+test('an already applied arrangement checks packed rows once without re-saving or expanding a restored library',async()=>{
+ const f=await setup(),song=f.c.S.songs[0];Object.assign(song.lines[1],{cut:1,sourceCut:true});f.c.render();
+ let reads=0;
+ const disk={songLib:[structuredClone(song.lines)],songs:[{id:song.id,L:0}],rsongs:[]};
+ Object.defineProperty(disk.songLib,1,{get(){throw Error('unrelated lyrics');}});
+ f.c.loadRaw=async parsed=>{assert.equal(parsed,true);reads++;return disk;};
+ f.c.unpackState=()=>{throw Error('whole library unpack');};
+ await f.check();await f.check();
+ assert.equal(f.saves,0);assert.equal(reads,1);assert.equal(f.status().saved,true);assert.equal(f.status().display,true);assert.equal(f.writes,1);
+});
+test('a missing persisted cut on equivalent saved lyrics is repaired and read back',async()=>{
+ const f=await setup(),song=f.c.S.songs[0],old=structuredClone(song);
+ Object.assign(song.lines[1],{cut:1,sourceCut:true});f.c.render();
+ let reads=0;
+ f.c.loadRaw=async()=>{reads++;return f.stored||{songs:[old]};};
+ await f.check();assert.equal(f.saves,1);assert.equal(reads,2);assert.equal(f.status().saved,true);assert.equal(f.writes,1);
+});
+test('a delayed disk check cannot overwrite different lyrics or a newer edit',async()=>{
+ for(const edit of [false,true]){
+  const f=await setup(),song=f.c.S.songs[0],old=structuredClone(song);
+  Object.assign(song.lines[1],{cut:1,sourceCut:true});f.c.render();
+  f.c.loadRaw=async()=>{
+   if(edit){f.c.S.notes[0].memo='newer';f.c.stateRevision++;}
+   else old.lines[0].t='different';
+   return {songs:[old]};
+  };
+  await f.check();assert.equal(f.saves,0);assert.equal(f.writes,0);assert.equal(f.status().saved,false);
+  assert.equal(f.c.S.notes[0].memo,edit?'newer':'Preserve');
+ }
+});
+test('hidden tabs defer the audit and resume mandatory repairs on return',async()=>{
+ const f=await setup();f.c.document.hidden=true;await f.check();
+ assert.equal(f.saves,0);assert.equal(f.status(),null);
+ f.c.document.hidden=false;await f.check();assert.equal(f.status().saved,true);assert.equal(f.c.S.songs[0].lines[1].cut,1);
+});
+test('light owner checks only the current song and resumes other mandatory cuts without losing member checks',async()=>{
+ const f=await setup(),other={...structuredClone(f.c.S.songs[0]),id:'other'};
+ f.c.S.songs.push(other);f.c.ownerLightMode=()=>true;
+ await f.check();assert.equal(f.status().saved,true);assert.equal(f.c.S.songs[0].lines[1].cut,1);assert.equal(other.lines[1].cut,undefined);
+ f.c.ownerLightMode=()=>false;await f.check();assert.equal(other.lines[1].cut,1);
+ const member=await setup();
+ member.c.VIEW=()=>true;member.c.ownerLightMode=()=>true;member.c.S.songs.push({...structuredClone(member.c.S.songs[0]),id:'other'});
+ await member.check();assert.equal(member.saves,0);assert.equal(member.c.S.songs[1].lines[1].cut,1);
+});
