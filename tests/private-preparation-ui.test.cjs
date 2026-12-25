@@ -649,3 +649,62 @@ test('idle polls reuse only a current unchanged check, with manual, state, sourc
  await poll();assert.equal(full,4);
  await poll(false,605000);assert.equal(full,5);
 });
+
+test('a confirmed LIVE screen uses a single packed readback and skips unchanged click reports',async()=>{
+ const f=await setup(),writes=[],reads=[],delays=[];
+ const packet={app:'utacheck-live-addition',version:1,group:{id:'memory-group',name:'Memory',nopub:true},
+  show:{id:'memory-show',name:'Synthetic'},members:[],songs:[{id:'memory-song',title:'Synthetic song',lines:[{t:'Synthetic text',parts:[]}],roster:[]}]};
+ const op={id:'memory-op',type:'live-addition',packet,sha256:await Preparation.digest(packet,webcrypto)};
+ f.manifest.operations=[op];
+ f.c.fixtureState=Preparation.apply(clone(f.run('S')),op).state;
+ f.run("Object.assign(S,fixtureState); S.showId='memory-show'; S.groupId='memory-group'; Object.assign(U,{view:'live',songIdx:0,picker:false,overview:false});");
+ f.idb.replace('state:0',{seq:2,at:1,txt:f.run('JSON.stringify(packState(S))')});
+ const raw=f.c.loadRaw;
+ f.c.loadRaw=async decoded=>{
+  reads.push([decoded,f.c.PrivatePreparationUI.isReceiving()]);
+  const saved=await raw(decoded);
+  return typeof saved==='string'?JSON.parse(saved):saved;
+ };
+ const row={closest:()=>({dataset:{lyricLine:'0'}}),getBoundingClientRect:()=>({left:1,top:1,bottom:10,right:10,width:9,height:9}),contains:el=>el===row,querySelectorAll:()=>[],textContent:'Synthetic text'};
+ f.c.getComputedStyle=()=>({visibility:'visible'});
+ f.c.document.querySelectorAll=key=>key==='[data-lyric-line] .txt'?[row]:[];
+ f.c.document.elementFromPoint=()=>row;
+ const timer=f.c.setTimeout;
+ f.c.setTimeout=(fn,ms)=>ms===950?delays.push(fn):timer(fn,ms);
+ const click=f.handlers.get('click').at(-1);
+ const probe=async()=>{click();await delays.shift()?.();};
+ f.c.PreparationResults={...require('../preparation-results.js'),write:async({report})=>{
+  writes.push(report.operations[0].code);return {status:'confirmed',sequence:report.sequence};
+ }};
+ const ui=f.c.PrivatePreparationUI;
+ assert.equal((await ui.receive(true)).status,'current');
+ assert.deepEqual(writes,['LIVE_RENDERED']);
+ assert.deepEqual(reads,[[true,true]]);
+ await probe();await probe();
+ assert.equal(reads.length,1);
+ f.run('stateRevision++');
+ await probe();
+ assert.deepEqual(reads,[[true,true],[true,true]]);
+ assert.equal(ui.isReceiving(),false);
+ f.run('stateRevision++');
+ click();
+ f.c.ownerLightMode=()=>true;
+ await delays.shift()?.();await probe();
+ assert.equal(reads.length,2);
+ assert.equal((await ui.receive()).reason,'light-mode');
+ assert.equal(f.reads,1);
+ assert.equal((await ui.receive(true)).status,'current');
+ assert.equal(f.reads,2);
+ assert.equal(reads.length,3);
+ assert.deepEqual(writes,['LIVE_RENDERED']);
+});
+
+test('light mode holds passive material work and allows explicit recheck without losing saved notes',async()=>{
+ const f=await setup(),before=clone(f.run('S'));
+ f.c.ownerLightMode=()=>true;
+ assert.equal((await f.c.PrivatePreparationUI.receive()).reason,'light-mode');
+ assert.equal(f.reads,0);assert.deepEqual(clone(f.run('S')),before);
+ assert.equal((await f.c.PrivatePreparationUI.receive(true)).status,'applied');
+ assert.deepEqual(clone(f.run('S.notes')),before.notes);
+ assert.deepEqual(clone(f.run('S.recs')),before.recs);
+});

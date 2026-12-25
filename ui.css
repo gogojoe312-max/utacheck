@@ -495,3 +495,11 @@ select.field{appearance:auto}textarea.field{resize:vertical}
 .copy-row[aria-pressed=true]{background:#91bbff21}
 .copy-row[aria-pressed=true]::before{content:"✓";border-color:var(--accent);background:var(--accent);color:#111;font-weight:700}
 @media(max-height:480px){.sheet.copy-live-sheet{gap:5px;padding:8px 12px;max-height:100%;height:100%}.copy-live-sheet .note{font-size:11px}.copy-row{padding:7px}}
+
+#safe-mode-banner{display:none}
+@media screen{
+ html.owner-light{--light-banner-top:calc(env(safe-area-inset-top,0px) + var(--app-status-edge,0px))}
+ html.owner-light #app{padding-top:calc(var(--light-banner-top) + 44px)}
+ #safe-mode-banner{position:fixed;top:var(--light-banner-top);left:0;right:0;display:flex;height:44px;align-items:center;justify-content:center;gap:8px;font-size:12px;line-height:1.25;color:#cfe3ff;background:#1c293c;z-index:8}
+ #safe-mode-banner button{min-height:38px;padding:0 10px;border-radius:9px;font-size:13px;font-weight:600;color:#e8f2ff;background:#344966}
+}
