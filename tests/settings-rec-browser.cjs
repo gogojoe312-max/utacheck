@@ -108,6 +108,7 @@ async function readableTitles(page,rec){
     await require('./startup-retry-browser-helper.cjs').checkStartupRetry(startupContext,origin);
    } finally {await startupContext.close();}
    await require('./safe-reopen-browser-helper.cjs').checkSafeReopen(browser,origin,width,screenshot);
+   await require('./owner-stays-browser-helper.cjs').checkOwnerStays(browser,origin,width,screenshot);
    const page=await context.newPage();page.setDefaultTimeout(20000);let promptReply=null,confirmReply=false;
    page.on('pageerror',e=>errors.push(e.stack||e.message));
    page.on('dialog',async dialog=>{dialogs.push({type:dialog.type(),message:dialog.message()});if(dialog.type()==='confirm'&&confirmReply){confirmReply=false;await dialog.accept();}else if(dialog.type()==='prompt'&&promptReply!==null){const reply=promptReply;promptReply=null;await dialog.accept(reply);}else await dialog.dismiss();});

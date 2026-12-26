@@ -75,10 +75,13 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
   assert.equal(new URL(page.url()).searchParams.has('openShow'),false);
   assert.equal(await page.evaluate(()=>!!S.privatePreparations?.['qa-name-op']),false);
   const before=await preserved();
-  // Release only the simulated remote data. The startup timer does the import and navigation.
+  // An unattended launch must prepare the new show without taking over the open one.
   await page.evaluate(()=>window.__qaReleaseShow());
-  await page.waitForFunction(showId=>!!S.privatePreparations?.['qa-name-op'] && !PrivatePreparationUI.isReceiving()
-    && U.view==='live' && S.showId===showId && song()?.id==='qa-remap-song-0',showId);
+  await page.waitForFunction(()=>!!S.privatePreparations?.['qa-name-op'] && !PrivatePreparationUI.isReceiving());
+  assert.deepEqual(await page.evaluate(()=>[U.view,S.showId,song()?.id]),['live','qa-name-anchor','qa-name-anchor-song']);
+  await page.locator('.song-header [data-act="go-setup"]').click();
+  await page.locator('[data-act="useshow"][data-id="'+showId+'"]').click();
+  await page.waitForFunction(showId=>U.view==='live' && S.showId===showId && song()?.id==='qa-remap-song-0',showId);
   const snapshot=()=>page.evaluate(async ({previousIds,showId})=>{
     const songs=S.songs.filter(so=>so.showId===showId);
     const files=[];
@@ -149,7 +152,7 @@ async function checkLiveNameConversion(page,width,{screenshot}) {
     assert.deepEqual(await page.evaluate(()=>({group:S.groupId,show:S.showId,song:song().id})),expected);
     assert.equal(await page.evaluate(()=>S.recMode),recMode);
   }
-  return {heldLiveShowReceivedWithMemberConversion:true,normalLaunchOpensNewShowAutomatically:true,
+  return {heldLiveShowReceivedWithMemberConversion:true,normalLaunchReceivesWithoutSwitching:true,
     normalLaunchPreservesOtherGroupAndRecordingSelection:true};
 }
 module.exports={checkLiveNameConversion};

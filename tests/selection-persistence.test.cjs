@@ -95,6 +95,32 @@ test('automatic cloud refresh keeps local navigation and establishes a clean bac
   assert.equal(a.c.S.showId,'o');assert.equal(a.c.S.groupId,'ocha');assert.equal(a.c.U.showFilter,'ocha');assert.equal(a.c.S.notes[0].id,'new');
   assert.equal(a.c.U.songIdx,4);assert.equal(a.c.S.bkHash,a.c.bkSignature());assert.equal(a.c.otherAt,0);assert.equal(a.c.syncing,false);
 });
+test('idle backup changes order and contains a different device mode without moving the owner',async()=>{
+  const a=setup();
+  a.run("selectShow('o')");
+  a.c.S.recMode=false;
+  a.c.S.songs.push({id:'second',showId:'o',groupId:'ocha',title:'2',lines:[]});
+  a.c.U.songIdx=1;
+  const remote=structuredClone(a.c.S);
+  remote.songs.reverse();remote.showId='rec';remote.recMode=true;remote.liveShow='r';
+  remote.notes=[{id:'new',memo:'synthetic'}];
+  Object.assign(a.c,{syncing:false,backupInFlight:false,otherAt:0,readSyncBackup:async()=>({at:20,state:remote}),
+    fromBackup:x=>structuredClone(x),bkSignature:()=>JSON.stringify(a.c.S.notes)});
+  Object.assign(a.c.S,{ghToken:'synthetic',bkGistId:'synthetic',bkSeen:0,bkHash:a.c.bkSignature()});
+  vm.runInContext(block('async function checkOther(strict = false)', 'async function takeOther()'),a.c);
+  assert.equal(await a.run('checkOther(false,true)'),'received');
+  assert.equal(a.c.S.showId,'o');assert.equal(a.c.S.recMode,false);
+  assert.equal(a.c.S.songs.filter(row=>row.showId==='o')[a.c.U.songIdx].id,'second');
+  assert.equal(a.c.S.notes[0].id,'new');
+});
+test('a missing or unrelated song position cannot override a new show selection',()=>{
+  for (const [showId,songId,top] of [['o','rs',10],['r','missing',40],['r','rs',-1],['r','rs','30']]) {
+    const a=setup();a.run("selectShow('r')");
+    a.storage.set('utacheck.selection:editor:live',JSON.stringify({version:1,showId,songId,top}));
+    assert.equal(a.run('restoreViewSelection(S.showId,true);pendingReading'),null);
+    assert.equal(a.c.S.showId,'r');
+  }
+});
 test('boot restores selection before first render, without replacing the state persistence path',()=>{
   const boot=block('/* ---------------- boot ---------------- */', '// 指摘の画面');
   assert(boot.indexOf('await load()') < boot.indexOf('restoreViewSelection(S.showId, true)'));
