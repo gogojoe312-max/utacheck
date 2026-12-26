@@ -10,9 +10,15 @@ exports.checkOwnerStays=async function checkOwnerStays(browser,origin,width,scre
     : await browser.newContext(options);
   const errors=[];
   try {
-    await context.route('**/*',route=>{
+    let slowReader=false;
+    await context.route('**/*',async route=>{
       const req=route.request(),url=new URL(req.url());
-      if(url.origin===base.origin&&req.method()==='GET'&&!url.pathname.endsWith('/setlist.json'))return route.continue();
+      if(url.origin===base.origin&&req.method()==='GET'&&!url.pathname.endsWith('/setlist.json')){
+        // When storage wins the race against later scripts, drawing song 1
+        // before boot used to overwrite the saved song and scroll position.
+        if(slowReader && url.pathname.endsWith('/reading.js'))await new Promise(done=>setTimeout(done,700));
+        return route.continue();
+      }
       errors.push([req.method(),url.origin]);return route.abort();
     });
     const ready=page=>page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
@@ -65,7 +71,9 @@ exports.checkOwnerStays=async function checkOwnerStays(browser,origin,width,scre
       assert.match(await line(page).innerText(),/合成歌詞\s+b\s+31/);
       assert.deepEqual(await snapshot(page),expected);
     };
+    slowReader=true;
     await owner.reload();await verify(owner);
+    slowReader=false;
     // A killed WebKit process leaves the marker behind without pagehide.
     // Seed it before startup since a controlled reload does run pagehide.
     await owner.addInitScript(()=>{

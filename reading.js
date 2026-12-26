@@ -20,4 +20,3 @@ const Reading = (() => {
  }
  return {apply};
 })();
-if (typeof render === 'function') render();

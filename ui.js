@@ -166,5 +166,3 @@ const NoteKeyboard = (() => {
 // Replace only the quick-panel presentation hook introduced in 16.37.0.
 // CSS owns placement; the old inline top calculation must not add the viewport offset twice.
 function positionQuickNote() { NoteKeyboard.fit(); }
-
-if (typeof render === 'function') render();

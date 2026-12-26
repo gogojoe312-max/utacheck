@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.125";
+const APP_VER = "16.41.58.126";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1989,7 +1989,8 @@ function saveOwnerReading() {
 function trackOwnerReading(sc) {
   clearTimeout(readingTimer); readingTimer = 0;
   activeReading = null;
-  if (!sc || preview || previewLoading || S.recMode || VIEW() || U.view !== "live" || U.overview ||
+  // Never save a provisional first song while scripts are still loading.
+  if (!booted || !sc || preview || previewLoading || S.recMode || VIEW() || U.view !== "live" || U.overview ||
       !S.showId || readViewSelection()?.showId !== S.showId) return;
   const songId = song()?.id;
   if (!songId) return;
@@ -17793,6 +17794,7 @@ function offerNormalReopen(){
   if(typeof watchOwnerPage==='function')watchOwnerPage();
   if (!await recordingInboxBeforeBoot()) return;
   if (await load() === false) return;
+  // reading.js and ui.js are loaded by DOMContentLoaded. Draw once, after restoring navigation.
   if (document.readyState === 'loading') await new Promise(resolve=>document.addEventListener('DOMContentLoaded',resolve,{once:true}));
   if (typeof memberReaderActive === 'function' && memberReaderActive()) {
     booted = true;
