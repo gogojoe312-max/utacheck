@@ -6,13 +6,14 @@ test('offline code prefers current cache and preserves older caches; live update
  events.fetch({request:{method:'GET',url:'https://example.test/index.html?app-update-check=123',mode:'cors'},respondWith:p=>response=p});await assert.rejects(response,/offline/);assert.equal(calls.some(x=>x[0]==='old-match'),false);
 });
 
+const html=fs.readFileSync(__dirname+'/../index.html','utf8');
 function shellFixture(){
  const scope='https://example.test/utacheck/',events={},requests=[],cached=new Map();
  const cache={match:async key=>cached.get(key),put:async(key,value)=>cached.set(key,value)};
  const net={fetch:async(url,options)=>{
   requests.push([url,options]);
   return {url,status:200,headers:new Headers(),clone:()=>new Response(url.endsWith('app.js')
-    ? 'const APP_VER = "'+release+'";' : '<script src="app.js?v='+release+'"></script>')};
+    ? 'const APP_VER = "'+release+'";' : html)};
  }};
  const self={location:{origin:new URL(scope).origin},registration:{scope},addEventListener:(n,f)=>events[n]=f,skipWaiting:()=>net.activated=true};
  const context={URL,Response,setTimeout,clearTimeout,fetch:(...args)=>net.fetch(...args),self,caches:{open:async()=>cache}};
@@ -82,4 +83,44 @@ test('an incomplete CDN rollout does not activate a mixed script and HTML releas
   await assert.rejects(install(),/version mismatch/);
   assert(!net.activated);
  }
+});
+
+test('a gateway response or a truncated document cannot blank an installed member link',async()=>{
+ const {install,read,net,cached,scope}=shellFixture();await install();
+ const before=[...cached.entries()];
+ for(const [status,body] of [[200,''],[200,'<html>gateway</html>'],[200,html.split('</body>')[0]],[404,'missing'],[408,'timeout'],[429,'busy']]){
+  net.fetch=async()=>new Response(body,{status});
+  assert.equal(await read('./?openShow=member','navigate'),cached.get(scope));
+ }
+ for(const status of [401,403]){
+  net.fetch=async()=>new Response('',{status});
+  assert.equal((await read('./','navigate')).status,status);
+ }
+ const next=html.split('?v='+release).join('?v=99.7.6.5');
+ net.fetch=async()=>new Response(next);
+ assert.equal(await (await read('index.html','navigate')).text(),next);
+ assert.deepEqual([...cached.entries()],before);
+});
+
+test('the navigation deadline covers the entire response body, not just the headers',async()=>{
+ const {install,context,read,net,cached,scope}=shellFixture();await install();
+ let expire,signal;
+ context.AbortController=AbortController;
+ context.setTimeout=(fn,ms)=>{assert.equal(ms,5000);expire=fn;return 1;};
+ net.fetch=async(req,options)=>{
+  signal=options.signal;
+  return {status:200,clone:()=>({text:()=>new Promise(()=>{})})};
+ };
+ const loading=read('./','navigate');
+ await new Promise(resolve=>setImmediate(resolve));
+ expire();
+ assert.equal(await loading,cached.get(scope));
+ assert(signal.aborted);
+});
+
+test('a truncated precache document cannot replace a working app even after the app.js tag',async()=>{
+ const {scope,net,install}=shellFixture(),fetch=net.fetch;
+ net.fetch=async url=>({...await fetch(url),...(url===scope?{clone:()=>new Response(html.split('</body>')[0])}:{})});
+ await assert.rejects(install(),/version mismatch/);
+ assert(!net.activated);
 });

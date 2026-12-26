@@ -45,7 +45,11 @@ async function checkMemberFeedbackStart(page,width,{screenshot}){
   await page.locator('[data-act="summary-back"]').click();
   assert.equal(await page.locator('#summary-show').inputValue(),'feedback-empty');
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));await page.waitForFunction(()=>S.showId==='feedback-empty');assert.equal(await page.locator('.member-note').count(),0);await screenshot(page,width,'member-feedback-latest-on-resume');
-  assert.equal(await page.evaluate(()=>JSON.stringify([S.shows,S.songs.map(({id,...song})=>song),S.notes,S.pubNotes.map(({id,songId,...note})=>note),S.members,S.rosters,S.subs,S.gsubs,S.memos,S.staffMemos])),content);
+  // Reload can preserve a newer packed copy instead of re-importing stale
+  // metadata. Its lines field is appended by unpackState. Assert every value,
+  // including all array order, independently of object key insertion order.
+  assert.equal(await page.evaluate(()=>S.setlistVer),seed.wire.version+1);
+  assert.deepEqual(JSON.parse(await page.evaluate(()=>JSON.stringify([S.shows,S.songs.map(({id,...song})=>song),S.notes,S.pubNotes.map(({id,songId,...note})=>note),S.members,S.rosters,S.subs,S.gsubs,S.memos,S.staffMemos]))),JSON.parse(content));
  }catch(error){await screenshot(page,width,'member-feedback-start-failure');throw error;}finally{
   await page.evaluate(async saved=>{preview=null;previewLoading=false;history.replaceState(null,'',saved.url);S=JSON.parse(saved.state);Object.keys(U).forEach(k=>delete U[k]);Object.assign(U,JSON.parse(saved.ui));startupRecoveryNetworkHold=saved.hold;saveErr=false;renderPointers.clear();scrollingUntil=0;save();await saveNow();renderSheet();render(true);},saved);
   if(transport)await page.unroute(sourceURL+'*',transport);await restoreDate();

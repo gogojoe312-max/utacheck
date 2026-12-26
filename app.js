@@ -4,7 +4,7 @@
 let startupPhase = 'loading';
 const initialMemberEntry = typeof MemberLinkSession !== 'undefined' && typeof location !== 'undefined'
   ? MemberLinkSession.parse(location.hash) : null;
-let isolatedMemberSession = null, memberCacheTimer = null, rememberMemberHome = false;
+let isolatedMemberSession = null, memberCacheTimer = null, memberCacheDirty = false, rememberMemberHome = false;
 const memberHomeKey = 'utacheck.member-home:v1';
 function memberReaderActive() {
   return startupPhase === 'member' && !!isolatedMemberSession;
@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.128";
+const APP_VER = "16.41.58.129";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -149,6 +149,9 @@ const TAGS = [
   { c: "出音",    id: "attack", l: "アタック"   },
   { c: "出音",    id: "accent", l: "アクセント" },
   { c: "出音",    id: "diction",l: "滑舌"       },
+  // 以前のメンバー画面は未登録のIDをそのまま表示するため、新しい指示はIDも表示名にする。
+  { c: "出音",    id: "喉",      l: "喉" },
+  { c: "出音",    id: "がならない", l: "がならない" },
 
   { c: "表情",    id: "strong", l: "強い"       },
   { c: "表情",    id: "weak",   l: "弱い"       },
@@ -168,6 +171,7 @@ const TAGS = [
   { c: "バランス", id: "lvHi",   l: "レベル大きい" },
   { c: "バランス", id: "lvLo",   l: "レベル小さい" },
   { c: "バランス", id: "lenEq",  l: "長さ揃える" },
+  { c: "バランス", id: "ハモ歌う", l: "ハモ歌う" },
 
   { c: "良い",    id: "good",   l: "◎良い"     },
   { c: "良い",    id: "close",  l: "惜しい"     },
@@ -220,7 +224,8 @@ const NOTE_ALIASES = [
   ["flip",["うら","うらがえり"]], ["nuke",["ぬけ","ぬけた"]],
   ["lyric",["かし"]], ["gara",["がら","がらつき"]], ["noise",["のい","のいず"]],
   ["level",["れべ","れべる"]], ["lvHi",["おお","おおきい"]],
-  ["lvLo",["ちい","ちいさい"]], ["lenEq",["そろ","そろえる","ながさそろえる"]],
+  ["lvLo",["ちい","ちいさい"]], ["lenEq",["そろ","そろえる","ながさ","長さ","ながさそろえる","長さそろえる","ながさ揃える"]],
+  ["喉",["のど"]], ["ハモ歌う",["はも","はもうたう","はも歌う"]], ["がならない",["がな","がならない"]],
   ["good",["よい","いい"]], ["close",["おし","おしい"]],
   ["oke",["おけ"]], ["swap",["さし","さしかえ"]], ["sing",["うた","うたう"]],
   ["breath",["ぶれ","ぶれす"]]
@@ -1597,6 +1602,7 @@ function groupShows(list) {
 
 // Navigation labels and order are derived; stored IDs, names and sync keys stay intact.
 function groupDisplayName(g) {
+  if (!g?.recordingOnly && /^冬ハロ27CrossroadsRoute[XY]$/i.test(String(g?.name || '').normalize('NFKC').replace(/\s/g,''))) return 'ハロコン';
   return /^(rosie|rosy)$/i.test(String(g && g.name || '').trim()) ? 'Rosy' : String(g && g.name || '');
 }
 function privateDeliveryGroup(g) {
@@ -1729,8 +1735,8 @@ function autoShowGroupId(sw) {
 function recoveryMaterialShow(sw) {
   return !!sw && (sw.recoverySource === "original-workbooks" || !!sw.hidden && !!sw.recoveredSourceShowId);
 }
-function liveGroups() {
-  return S.groups.filter(g => {
+function liveGroups({choices = false, selected = ""} = {}) {
+  const groups = S.groups.filter(g => {
     if (String(g.name || '').normalize('NFKC').replace(/\s/g,'') === '配信しない') return true;
     const liveSongs = (S.songs || []).filter(so => so.groupId === g.id || so.deliveryGroupId === g.id);
     const liveShows = (S.shows || []).filter(sw => sw.groupId === g.id || sw.deliveryGroupId === g.id);
@@ -1755,6 +1761,14 @@ function liveGroups() {
     const rank = g => /^OCHA/i.test(g.name || '') ? 0 : /ロージー|rosie|rosy/i.test(g.name || '') ? 1 : privateDeliveryGroup(g) ? 2 : 3;
     return rank(a) - rank(b);
   });
+  if (!choices) return groups;
+  // Keep old IDs for saved filters, roster lookup and publication. Editing
+  // only a show's name must not silently change its stored group either.
+  const pinned = selected && S.groups.find(g => g.id === selected);
+  if (pinned && !groups.includes(pinned)) groups.push(pinned);
+  const legacy = g => groupDisplayName(g) === "ハロコン" && g.name !== "ハロコン";
+  const pinnedRoute = pinned && legacy(pinned);
+  return groups.filter(g => g === pinned || (!legacy(g) && !(pinnedRoute && g.name === "ハロコン")));
 }
 // Owner navigation only. A manual import may lack receipts, and editing
 // delivery must not split the concert filter. Never rewrite the groups.
@@ -1813,7 +1827,7 @@ function songDeliveryGroupId(so) {
   const sw = S.shows.find(sw => sw.id === so.showId);
   // Archived rows and recovery workbooks can coexist with live songs in older saves.
   if (so.hidden || so.archive || so.archived || so.nopub || so.recoveredFromOriginalExcel) return "";
-  // Only the owner's song picker can override the private default of a mixed show.
+  // Only a scoped song choice can override the private default of a mixed show.
   if (so.memberDeliveryOverride === true && sw?.deliveryMode === "song" && so.groupId === so.deliveryGroupId
       && editableLiveDeliverySong(so, sw) && S.groups.some(g => g.id === so.deliveryGroupId && !g.recordingOnly)) return so.deliveryGroupId;
   const privateId = [so.groupId, so.deliveryGroupId, sw && sw.groupId, sw && sw.deliveryGroupId].find(id => privateDeliveryGroup(S.groups.find(g => g.id === id)));
@@ -1846,6 +1860,22 @@ function setCurrentShowGroup(groupId) {
     }
   }
   rememberViewSelection(); save(); schedulePush(); render();
+}
+// Apply to new songs only. Leave existing manual destinations untouched.
+function newConcertSong(so,sw) {
+  if(!sw||sw.nopub===1||VIEW()||S.recMode||!editableLiveDeliverySong(so,sw)
+    ||typeof PrivatePreparation==='undefined'||!PrivatePreparation.concertDestination
+    ||!S.groups.some(g=>g.id===sw.groupId&&g.name==='ハロコン'&&!g.recordingOnly)
+    ||sw.deliveryGroupId!==undefined&&sw.deliveryGroupId!==sw.groupId)return false;
+  const id=PrivatePreparation.concertDestination(S,so.credit);
+  if(!id)return false;
+  if(sw.deliveryMode!=='song'){
+    for(const sibling of S.songs)if(sibling.showId===sw.id)sibling.deliveryGroupId=songDeliveryGroupId(sibling);
+    sw.deliveryMode='song';
+  }
+  so.groupId=so.deliveryGroupId=id;
+  so.memberDeliveryOverride=true;
+  return true;
 }
 function setSongDelivery(ids, groupId) {
   if (VIEW() || S.recMode || (groupId && !S.groups.some(g => g.id === groupId && !g.recordingOnly))) return;
@@ -2611,7 +2641,15 @@ function staleBy(so) {
 }
 // A / B などのブロックの中身を、歌詞の上に細く出す
 function blockBar(so) {
-  const bs = blocksOf(so);
+  // A surname -> same surname (artist) is an import alias, not a vocal
+  // section. Retain real blocks, changes and absence controls.
+  const bs = blocksOf(so).filter(b => {
+    const ids=so.blocks[b];
+    if(ids?.length!==1 || !/^[一-龯々ぁ-んァ-ヴ﨑]+$/.test(b) || blockStatus(so,b))return true;
+    const display=String(member(ids[0])?.name||'').normalize('NFKC').replace(/\s/g,'');
+    const key=b.normalize('NFKC');
+    return !(display===key || display.startsWith(key+'(')&&display.endsWith(')'));
+  });
   if (!bs.length) return "";
   return `<div class="blk">${bs.map((b) => {
     const st = blockStatus(so, b);
@@ -2930,7 +2968,11 @@ function incomingMemberSource() {
 function saveMemberCache() {
   clearTimeout(memberCacheTimer);
   memberCacheTimer = null;
-  if (!memberReaderActive() || !isolatedMemberSession.save(S) || !rememberMemberHome) return;
+  // visibilitychange and pagehide often fire together. Retry failed writes
+  // on the next flush, but never compress an unchanged library twice.
+  if (!memberReaderActive() || !memberCacheDirty || !isolatedMemberSession.save(S)) return;
+  memberCacheDirty = false;
+  if (!rememberMemberHome) return;
   // Only an originally empty editor store may use this source for a home-screen launch.
   // Persist the link without its passphrase, after a successful member cache save.
   try { localStorage.setItem(memberHomeKey, '#g=' + b64e(new TextEncoder().encode(JSON.stringify({src:S.linkSrc})))); }
@@ -2952,6 +2994,7 @@ function beginMemberSession(entry, home = rememberMemberHome, requireCache = fal
   const session = MemberLinkSession.open(link, {...S0,deviceId:uid()+uid()}, storage, {pack:packState,unpack:unpackState});
   if (requireCache && !session.state.songs.length) return false;
   isolatedMemberSession = session;
+  memberCacheDirty = false;
   rememberMemberHome = home;
   startupOriginalSnapshotRaw = null;
   const viewer = isolatedMemberSession.state;
@@ -3089,6 +3132,7 @@ async function flushSave() {
 function save() {
   if (typeof memberReaderActive === 'function' && memberReaderActive()) {
     stateRevision++;
+    memberCacheDirty = true;
     clearTimeout(memberCacheTimer);
     memberCacheTimer = setTimeout(saveMemberCache, 120);
     return;
@@ -3328,13 +3372,16 @@ async function applySongCopy(m) {
   if(!release)return;
   m.pending=true;
   try{
+    let routed=false;
     for(const {copy,edits} of additions){
+      if(typeof newConcertSong==='function'&&newConcertSong(copy,dest))routed=true;
       S.songs.push(copy);
       for(const [table,key,value] of edits)table[key]=value;
     }
     U.pick=[];U.markOnly=false;
     save();await saveNow();
     if(saveErr)throw Error("save");
+    if(routed)schedulePush();
     if(U.menu!==m)return;
     U.menu={kind:"copy-done",dest,id:additions[0].copy.id,count:additions.length,skip:src.length-additions.length};
     render();
@@ -7867,8 +7914,10 @@ function organizeSheetHTML(m) {
         <label class="organize-field" id="org-new-folder-row" hidden>新しいフォルダ名<input class="field" id="org-new-folder" autocomplete="off" placeholder="例：秋ツアー"></label>`;
     }
     if (m.mode === "show") {
-      const selected = item ? showDeliveryGroupId(item) || autoShowGroupId(item) : S.groups.some(g => g.id === U.showFilter) ? U.showFilter : autoShowGroupId({name:"",folder}) || S.groupId;
-      body += `<label class="organize-field">公演のグループ<select class="field" id="org-group"><option value="">未設定</option>${S.groups.filter(g => g.id === selected || liveGroups().includes(g)).map(g => `<option value="${h(g.id)}" ${selected === g.id ? "selected" : ""}>${h(groupDisplayName(g))}</option>`).join("")}</select></label>
+      let selected = item ? showDeliveryGroupId(item) || autoShowGroupId(item) : S.groups.some(g => g.id === U.showFilter) ? U.showFilter : autoShowGroupId({name:"",folder}) || S.groupId;
+      if (!item && groupDisplayName(S.groups.find(g => g.id === selected)) === "ハロコン")
+        selected = S.groups.find(g => !g.recordingOnly && g.name === "ハロコン")?.id || selected;
+      body += `<label class="organize-field">公演のグループ<select class="field" id="org-group"><option value="">未設定</option>${liveGroups({choices:true, selected}).map(g => `<option value="${h(g.id)}" ${selected === g.id ? "selected" : ""}>${h(groupDisplayName(g))}</option>`).join("")}</select></label>
         <label class="organize-field">配信方法<select class="field" id="org-delivery"><option value="show">公演のグループに配信</option><option value="song" ${item?.deliveryMode === "song" ? "selected" : ""}>曲ごとに配信先を分ける（ハロコンなど）</option></select></label>`;
     }
     body += `<p id="org-error" role="alert" class="organize-error" hidden></p><button class="primary" type="submit">${m.mode === "move" ? "ここに移動" : m.mode === "show" && !item ? "公演を作成" : m.mode === "folder" && !m.id ? "フォルダを作成" : "保存"}</button></form>`;
@@ -8085,9 +8134,9 @@ function renderSheet() {
     overlay.innerHTML = `<button class="sp" data-act="closemenu" aria-label="閉じる"></button><div class="sheet" role="dialog" aria-modal="true" aria-label="公演の配信先">
       <div class="row"><b class="grow">配信先</b><button class="chip" data-act="closemenu">閉じる</button></div>
       <p class="note">${h(sw.name)}</p>
-      ${option("", "自動（" + (auto ? auto.name : "曲ごとのグループ") + "）")}
+      ${option("", "自動（" + (auto ? groupDisplayName(auto) : "曲ごとのグループ") + "）")}
       ${option("__songs__", "曲ごとに配信先を分ける（ハロコンなど）")}
-      ${liveGroups().map(g => option(g.id, g.name)).join("")}
+      ${liveGroups({choices:true}).map(g => option(g.id, g.name)).join("")}
     </div>`;
     document.body.appendChild(overlay); return;
   }
@@ -8357,7 +8406,7 @@ function renderSheet() {
     const B = (act, label, col) => `<button class="organize-action" data-act="${act}" ${col ? `style="color:${col}"` : ""}>${label}</button>`;
     const inner = U.menu.kind === "group"
       ? `<div class="sec"><h4>どのグループにしますか</h4>
-          ${liveGroups().map((g) => `<button class="ghost" data-act="m-setgroup" data-id="${g.id}"
+          ${liveGroups({choices:true}).map((g) => `<button class="ghost" data-act="m-setgroup" data-id="${g.id}"
             style="text-align:left;margin-bottom:8px;${!many && x && songDeliveryGroupId(x) === g.id ? "background:var(--accent);color:#0A0A0A" : ""}">${h(groupDisplayName(g))}</button>`).join("")}
           <button class="ghost" data-act="m-setgroup" data-id="" style="text-align:left;color:var(--dim);${!many && x && !songDeliveryGroupId(x) ? "background:var(--accent);color:#0A0A0A" : ""}">なし（配信しない）</button></div>`
       : `<div class="sec">
@@ -8646,7 +8695,11 @@ function viewerMembers(current=typeof song==='function'?song():null) {
       return !(key.length===1&&rosterNames.some(other=>viewerMemberName(other).length>1&&viewerMemberName(other).startsWith(key)));
     }).map(name=>[viewerMemberName(name),name])).entries()];
     for(const [key,name]of formal){
-      const exact=candidates.filter(m=>viewerMemberName(m.name)===key);
+      const exact=candidates.filter(m=>{
+        const label=viewerMemberName(m.name);
+        return (known && contexts.some(x=>/^ロージークロニクル/.test(x))
+          ? label.replace(/\(ロージ[ー-]クロニクル\)$/,'') : label)===key;
+      });
       const aliases=exact.length?[]:candidates.filter(m=>{
         const short=viewerMemberName(m.name);return short&&key.startsWith(short)&&formal.filter(([full])=>full.startsWith(short)).length===1;
       });
@@ -8735,7 +8788,8 @@ function viewerMemberIds(id) {
 function viewerAssignmentIds(ids, so, original=false, formal=viewerMembers()) {
   const keys=formal.map(m=>viewerMemberName(m.name));
   const canonical=id=>{
-    const raw=(S.members||[]).find(m=>m.id===id),key=viewerMemberName(raw?.name||'');
+    const raw=(S.members||[]).find(m=>m.id===id),label=viewerMemberName(raw?.name||'');
+    const key=/^ロージークロニクル/.test(S.srcGroup||'')?label.replace(/\(ロージ[ー-]クロニクル\)$/,''):label;
     const exact=formal.find((m,i)=>keys[i]===key);
     const prefix=key?formal.filter((m,i)=>keys[i].startsWith(key)):[];
     return (exact||(prefix.length===1?prefix[0]:null))?.id||id;
@@ -8746,6 +8800,8 @@ function viewerAssignmentIds(ids, so, original=false, formal=viewerMembers()) {
     const name=viewerMemberName((S.members||[]).find(m=>m.id===id)?.name||'').toUpperCase();
     const label=labels.find(key=>viewerMemberName(key).toUpperCase()===name);
     if(label!=null){
+      const direct=Array.isArray(staged[label])?staged[label]:blocks[label];
+      if(direct?.length===1&&direct[0]===id){const resolved=canonical(id);if(!out.includes(resolved))out.push(resolved);return;}
       if(visiting.has(label))return;
       const next=new Set(visiting);next.add(label);
       const members=Array.isArray(staged[label])?staged[label]:blocks[label];
@@ -9624,6 +9680,12 @@ function refreshMemberPresentation(resume = false) {
   const today = memberDayKey(), changed = today !== memberVisibleDay;
   if (!resume && !changed) return;
   memberVisibleDay = today;
+  // Keep a lyric selected by the reader when resuming from another app.
+  if (resume && typeof memberLinkedViewer === 'function' && memberLinkedViewer()
+      && U.view === "live" && U.memberShowChosen && song()) {
+    if (changed) render();
+    return;
+  }
   if (resume) {
     U.memberShowChosen = false;
     restoreViewSelection(S.showId, true);
@@ -14070,6 +14132,8 @@ function dupShow(fromId) {
   S.shows.push({ id: nid, name: nm.trim(), ts: Date.now(), from: fromId, folder: folderOf(sw),
     groupId: autoShowGroupId(sw), deliveryGroupId: sw && sw.deliveryGroupId || undefined, deliveryMode: sw && sw.deliveryMode || undefined,
     nopub: sw && sw.nopub ? 1 : undefined });
+  const dest=S.shows.find(row=>row.id===nid);
+  if(sw?.nopub===true&&S.groups.some(g=>g.id===dest.groupId&&g.name==='ハロコン'))dest.nopub=true;
   // テイクは引き継がない。リハでテイクが増えていても、本番は曲ごとに1本から始める。
   // 同じ曲に複数テイクがあれば、いちばん新しいテイク（歌割の直しが入っている方）を元にする。
   const src = S.songs.filter((x) => x.showId === fromId);
@@ -14081,7 +14145,7 @@ function dupShow(fromId) {
     // 欠席の代役も組めず、いつ取り込んだ歌割かも分からなくなる。
     const blocks = {};
     Object.keys(x.blocks || {}).forEach((b) => { blocks[b] = (x.blocks[b] || []).slice(); });
-    S.songs.push({
+    const added={
       id: uid(), showId: nid, groupId: x.groupId, deliveryGroupId: x.deliveryGroupId, title: x.title, credit: x.credit,
       lines: x.lines.map((l) => Object.assign({}, l, { parts: (l.parts || []).slice() })),
       roster: (x.roster || []).slice(), blocks,
@@ -14090,7 +14154,11 @@ function dupShow(fromId) {
       xls: x.xls, xlsAt: x.xlsAt, xlsSourceId: x.xlsSourceId || x.id,
       take: 1, sig: x.sig, cols: x.cols,
       impAt: impOf(x),
-    });
+    };
+    if(typeof newConcertSong==='function'&&x.deliveryGroupId!==''&&editableLiveDeliverySong(x,sw)&&
+      (!x.deliveryGroupId||x.memberDeliveryOverride===true&&typeof PrivatePreparation!=='undefined'&&
+        PrivatePreparation.concertDestination?.(S,x.credit)===x.deliveryGroupId)) newConcertSong(added,dest);
+    S.songs.push(added);
   });
   selectShow(nid); U.picker = false;
   autoSubs();
@@ -15018,7 +15086,7 @@ async function handleFiles(files) {
   if (!await automaticBackupBeforeEdit('lyric-import')) return false;
   const showId = S.showId;
   const groupId = showDeliveryGroupId(S.shows.find(sw => sw.id === showId)) || S.groupId;
-  let imported = null, count = 0;
+  let imported = null, count = 0, routed = false;
   try {
     for (let k = 0; k < list.length; k++) {
       const item = list[k];
@@ -15038,6 +15106,7 @@ async function handleFiles(files) {
         const ext = f.name.split(".").pop().toLowerCase();
         const add = parsed => {
           const so = Object.assign(buildSong(parsed), {groupId,showId,impAt:Date.now()});
+          if(typeof newConcertSong==='function'&&newConcertSong(so,S.shows.find(sw=>sw.id===showId)))routed=true;
           S.songs.push(so); imported = so; count++;
           return so;
         };
@@ -15085,6 +15154,7 @@ async function handleFiles(files) {
       try {
         await importTimeout(saveNow(), 15000, "保存の確認に時間がかかっています。");
         if (saveErr) throw new Error("端末の空き容量を確認してください。");
+        if(routed)schedulePush();
       } catch (error) {
         archiveFailed.push("歌割の保存を確認できません。再読み込みせず、この画面を開いたままにしてください。"+fileFailureReason(error));
       }
@@ -17063,6 +17133,12 @@ const srcUrl = () => latestRaw(S.src) || "./setlist.json";
 let syncErr = "", syncAt = 0, syncBackoff = 0, justUpdated = 0, askedKey = false;
 let memberReadSequence = 0, acceptedMemberRead = 0;
 let activeMemberRead = null;
+// Legacy viewers may have an existing IndexedDB save. Keep its normal
+// write gate and storage; only share the receive/display safeguards.
+function memberLinkedViewer() {
+  return !!S.linkSrc && !!S.src && VIEW() && !S.ghToken && !S.bkGistId && !preview
+    && latestRaw(S.linkSrc) === latestRaw(S.src);
+}
 async function fetchSetlist(request = ++memberReadSequence) {
   if(typeof memberReaderActive==='function' && memberReaderActive()){
     if (!VIEW() || !S.src || S.src !== S.linkSrc) return null;
@@ -17097,6 +17173,17 @@ async function fetchSetlist(request = ++memberReadSequence) {
     }
     if (!current()) return null;
     if (!(d && Array.isArray(d.songs))) { syncErr = "配信の中身が空です。配信元で「今すぐ送信」を押してもらってください。"; return null; }
+    if (memberLinkedViewer()) {
+      // Reject an incomplete reply before replacing the last received screen.
+      const shows = Array.isArray(d.shows) ? new Set(d.shows.map(sw => sw?.id)) : null;
+      if ((d.lib != null && !Array.isArray(d.lib)) || d.songs.some(row => {
+        const entry = d.lib ? d.lib[row?.libIdx] : row;
+        return !row || !Array.isArray(entry?.lines) || (shows && row.showId && !shows.has(row.showId));
+      })) {
+        syncErr = "配信データを読み取れませんでした。もう一度読み込んでください。";
+        return null;
+      }
+    }
     if (d.songs.length) acceptedMemberRead = request;
     syncErr = ""; syncAt = Date.now(); S.syncAt = syncAt; syncBackoff = 0;
     return d;
@@ -17128,6 +17215,11 @@ function applySetlist(d) {
   S.recMode = false;
   const initialSource = !S.songs.length || !!(d.groupName && S.srcGroup && d.groupName !== S.srcGroup);
   const currentSelection = S.showId;
+  const reading = !initialSource && typeof memberLinkedViewer === "function" && memberLinkedViewer()
+    && U.memberShowChosen && U.view === "live" && !U.picker ? song() : null;
+  const matchesReading = row => row.showId === reading.showId && row.title === reading.title &&
+    (row.take || 1) === (reading.take || 1);
+  const uniqueReading = reading && S.songs.filter(matchesReading).length === 1;
   const catalog = !initialSource && (U.view === "setup" || U.view === "live" && U.picker)
     ? {view:U.view, picker:U.picker, song:U.picker ? song() : null, index:U.songIdx} : null;
   const summaryContext = VIEW() && ["summary","absent"].includes(U.view) && S.songs.length
@@ -17167,6 +17259,12 @@ function applySetlist(d) {
     trimRoster(o);
     S.songs.push(o); added.push(o);
   });
+  // Keep the scroll identity only. Lyrics, assignments and notes always
+  // come from the new publication, even when song order changes.
+  if (uniqueReading) {
+    const matches = added.filter(matchesReading);
+    if (matches.length === 1) matches[0].id = reading.id;
+  }
   (d.songs || []).forEach((sg, i) => { if (sg.fromIdx != null && added[sg.fromIdx]) added[i].from = added[sg.fromIdx].id; });
   S.setlistVer = d.version || Date.now();
   // The connection chosen on this device is authoritative. Published metadata
@@ -17235,7 +17333,15 @@ function applySetlist(d) {
   U.overview = false;
   U.picker = catalog ? catalog.picker : false;
   U.songIdx = 0;
-  if (catalog?.song && catalog.song.showId === S.showId) {
+  if (reading) {
+    const index = SONGS().findIndex(row => row.id === reading.id);
+    U.lyricTarget = null;
+    if (index >= 0 && S.shows.some(sw => sw.id === S.showId && !sw.hidden)) U.songIdx = index;
+    else {
+      U.view = "summary"; U.mode = "member"; U.summaryReturn = null;
+      U.memberShowChosen = false;
+    }
+  } else if (catalog?.song && catalog.song.showId === S.showId) {
     const rows = SONGS();
     const sameSong = row => row && row.title === catalog.song.title && row.take === catalog.song.take;
     U.songIdx = sameSong(rows[catalog.index]) ? catalog.index : Math.max(0, rows.findIndex(sameSong));
@@ -17316,6 +17422,28 @@ async function syncSetlist(manual) {
   finally { if (flight && activeMemberRead === flight) activeMemberRead = null; }
   if (request < acceptedMemberRead || S !== state || srcUrl() !== source || S.key !== key) return false;
   const transition = memberLinkTransition && memberLinkTransition.src === source;
+  const linkedViewer = memberLinkedViewer();
+  // Only a complete, versioned withdrawal retires the offline copy.
+  if (linkedViewer && !S.notes?.length && d?.songs?.length === 0 && Array.isArray(d.lib) && !d.lib.length
+      && Array.isArray(d.shows) && !d.shows.length && Number.isFinite(d.version)
+      && d.version > 0 && d.version >= (S.setlistVer || 0)) {
+    acceptedMemberRead = request;
+    if (reader) {
+      isolatedMemberSession.withdraw(d.version);
+      memberCacheDirty = false;
+    }
+    resetForNewSource();
+    S.setlistVer = d.version;
+    if (!reader) save();
+    U.view = "summary"; U.mode = "member"; U.picker = false;
+    memberLinkTransition = {src:source,error:"現在、配信中の曲はありません。"};
+    render(true);
+    return;
+  }
+  if (linkedViewer && (!transition || reader) && d?.songs?.length && Number.isFinite(d.version) && d.version < S.setlistVer) {
+    if (transition) { memberLinkTransition.error = "最新の配信を確認中です。"; render(true); }
+    return;
+  }
   if (transition && (!d || typeof d === "string" || !d.songs?.length)) {
     memberLinkTransition.error = syncErr || "まだ受信できていません。もう一度読み込んでください。";
   }
@@ -17338,6 +17466,11 @@ async function syncSetlist(manual) {
     if (manual || !S.songs.length || transition) render(true);
     return;
   }
+  // A malformed line or roster can throw during conversion. Keep the
+  // original arrays until the new publication has been converted.
+  const prior = linkedViewer ? {...S, members:S.members.slice(), groups:S.groups.map(g => ({...g}))} : null;
+  const navigation = linkedViewer ? {...U} : null;
+  try {
   if (transition) {
     resetForNewSource();
     memberLinkTransition = null;
@@ -17360,6 +17493,14 @@ async function syncSetlist(manual) {
   // 受け取り側では確認を出さず、そのまま最新に入れ替える
   if (manual || (d.version && d.version !== S.setlistVer) || !receivedCatalogMatches(d)) applySetlist(d);
   else if (reconcileReceivedNotes(d.notes)) { save(); render(true); }
+  } catch (error) {
+    if (!linkedViewer) throw error;
+    Object.assign(S,prior);
+    Object.assign(U,navigation);
+    syncErr = "配信データを読み取れませんでした。もう一度読み込んでください。";
+    if (transition) memberLinkTransition = {src:source,error:syncErr};
+    render(true);
+  }
   } finally { recordingInboxRelease(); }
 }
 
@@ -17857,8 +17998,15 @@ const flushSheet = () => { if (U.sheet && sheetHasInput()) { clearTimeout(sheetT
 window.addEventListener("pagehide", () => { if (!recordingInboxCanWrite()) {
   if (typeof memberReaderActive === 'function' && memberReaderActive()) saveMemberCache();
   return;
-} saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow(); });
-document.addEventListener("visibilitychange", () => { if (document.hidden && recordingInboxCanWrite()) { saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow(); } });
+}
+  if (memberLinkedViewer() && !U.sheet && !typingNow()) { saveNow(); return; }
+  saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || !recordingInboxCanWrite()) return;
+  if (memberLinkedViewer() && !U.sheet && !typingNow()) { saveNow(); return; }
+  saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow();
+});
 window.addEventListener("hashchange", () => {
   // A browser can follow a shared link in the tab already showing diagnostics.
   if (typeof startupPhase !== "undefined" && startupPhase === "blocked" && /^#g=/.test(location.hash)) {

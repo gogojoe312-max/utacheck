@@ -323,6 +323,7 @@ async function readableTitles(page,rec){
     const mark=lyricCues.format(row,line,true);
     return mark.includes('PT 12–14')&&mark.includes('ハモ')&&!lyricCues.format(row,{t:'編集'},true)&&!lyricCues.format(row,{...line,at:4},true).includes('PT ')&&!document.querySelector('[data-score-desk]');
    }),true);
+   await require('./concert-defaults-browser-helper.cjs').checkConcert(allHeadingPage,width,{browser,screenshot});
    const songDeliveryResult=await checkSongDeliveryChoice(allHeadingPage,width,{browser,screenshot});
    const blockedMemberDelivery=await checkBlockedMemberDelivery(allHeadingPage,width,{browser});await allHeadingContext.close();contexts.delete(allHeadingContext);
    const audioContext=engine==='webkit'

@@ -292,6 +292,56 @@ async function checkMemberLoading(browser,width,app,source,wire,screenshot){
     await note.waitFor();
     assert.equal(await pg.locator('#startup-protection,[data-act="addshow"]').count(),0);
     assert.equal(await pg.evaluate(()=>VIEW() && S.songs.length),packet.songs.length);
+    await note.click();
+    await pg.locator('[data-lyric-line="0"]').first().waitFor();
+    assert.deepEqual(await pg.evaluate(async()=>{
+      let count=0;
+      const persist=isolatedMemberSession.save;
+      isolatedMemberSession.save=s=>{count++;return persist(s);};
+      save();
+      window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+      window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+      refreshMemberPresentation(true);
+      return [count, U.view, song().title, !!U.summaryReturn];
+    }),[1,'live','選んだ合成曲',true]);
+    await pg.waitForFunction(()=>!activeMemberRead);
+    offline=false;
+    packet.version++;
+    packet.songs=[packet.songs[1],packet.songs[0]];
+    packet.notes=[{...wire.notes[0],songIdx:0}];
+    packet.lib=[wire.lib[0],{...wire.lib[1],lines:Array.from({length:48},(_,i)=>['相馬','改訂歌詞'+i])}];
+    await pg.evaluate(async()=>{await syncSetlist(false);});
+    await pg.locator('[data-lyric-line="47"]').first().waitFor();
+    assert.equal(await pg.evaluate(()=>U.songIdx),0);
+    await pg.evaluate(()=>{document.querySelector('.scroll').scrollTop=360;});
+    packet.version++;
+    packet.songs=[packet.songs[1],packet.songs[0]];
+    packet.notes=[{...wire.notes[0],songIdx:1}];
+    await pg.evaluate(async()=>{await syncSetlist(false);});
+    await pg.waitForFunction(()=>!pendingRender);
+    assert.deepEqual(await pg.evaluate(()=>[U.songIdx, song().title, document.querySelector('.scroll').scrollTop]),
+      [1,'選んだ合成曲',360]);
+    for(const bad of [null,{...wire.lib[1],lines:[null]}]) {
+      packet.version++;
+      packet.lib[1]=bad;
+      await pg.evaluate(async()=>{await syncSetlist(false);});
+      assert.equal(await pg.evaluate(()=>song().lines.length),48);
+      assert.equal(await pg.locator('[data-lyric-line="47"]').count(),1);
+    }
+    packet.version++;
+    packet.lib=[wire.lib[0]];packet.songs=[wire.songs[0]];packet.notes=[];
+    await pg.evaluate(async()=>{await syncSetlist(false);});
+    await pg.locator('#summary-song').waitFor();
+    assert.equal(await pg.locator('[data-lyric-line]').count(),0);
+    assert.deepEqual(await pg.evaluate(()=>S.songs.map(row=>row.title)),['最初の合成曲']);
+    packet.version++;
+    packet.lib=[];packet.songs=[];packet.shows=[];
+    await pg.evaluate(async()=>{await syncSetlist(false);});
+    await pg.getByText('現在、配信中の曲はありません。').waitFor();
+    offline=true;
+    await pg.reload();
+    await pg.locator('[data-act="member-link-retry"]').waitFor();
+    assert.equal(await pg.evaluate(()=>S.songs.length),0);
     assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
   }finally{releaseCSS();releaseData();await ctx.close();}
 }
