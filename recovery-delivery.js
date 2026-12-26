@@ -308,10 +308,14 @@
   }
   async function request(url,token,opts={},active=()=>true){
     if(!active())fail('cancelled');
-    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+    // Large Gists are truncated in API responses. Read the validated raw
+    // URL as a simple GET, without credentials or a custom-header preflight.
+    const raw=!token;
+    const large=raw || (opts.method==='PATCH' && opts.body?.length>512*1024);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),large?90000:30000);
     try{
       const response=await fetch(url,{...opts,cache:'no-store',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal,
-        headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(token?{Authorization:'Bearer '+token}:{}),...(opts.headers||{})}});
+        headers:raw?{}:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',Authorization:'Bearer '+token,...(opts.headers||{})}});
       if(!active())fail('cancelled');
       if(!response.ok){
         const after=response.headers?.get('Retry-After'),limited=response.status===429
@@ -325,11 +329,13 @@
         if(response.status===401||response.status===403)fail('auth');fail('remote');
       }
       if(opts.method==='PATCH'){void response.body?.cancel?.().catch(()=>{});return '';}
-      const text=await response.text();if(!active())fail('cancelled');if(new TextEncoder().encode(text).length>MAX*2)fail('remote');return text;
+      const text=await response.text();if(!active())fail('cancelled');
+      if(!raw&&new TextEncoder().encode(text).length>MAX*2)fail('remote');return text;
     }catch(e){if(e.reconnectCode)throw e;fail(active()?'transient':'cancelled');}
     finally{clearTimeout(timer);}
   }
-  async function readTarget(target,token,active){
+  async function readTarget(target,token,active,knownDigest){
+    if(!token)fail('auth');
     const gist=JSON.parse(await request('https://api.github.com/gists/'+target.gistId,token,{},active));
     if(gist.id!==target.gistId||gist.public!==false||!gist.files?.['utacheck.json'])fail('target');
     const file=gist.files['utacheck.json'],source=gistRawSource(file.raw_url);
@@ -342,8 +348,11 @@
       raw=await request(url.href,'',{},active);
     }
     if(new TextEncoder().encode(raw).length>MAX)fail('remote');
-    const data=JSON.parse(raw);if(data?.enc)fail('encrypted');
     const digest=await backupDigest(raw);if(!active())fail('cancelled');
+    // A second verified copy of bytes we just validated or sent does not
+    // need another full in-memory graph of every performance and lyric.
+    if(knownDigest && digest===knownDigest)return {raw,digest};
+    const data=JSON.parse(raw);if(data?.enc)fail('encrypted');
     return {raw,data,digest};
   }
   function summaryHTML(plan,payloads,merges){return plan.targets.map((t,i)=>{
@@ -543,7 +552,7 @@
       const merged=singleOwner() ? mergeOwner(target,remote.data,localPayload,binding,group)
         : RecoveryDeliveryScope.mergePublication(target,remote.data,localPayload,binding.preservedShowIds),payload=merged.payload;
       await preserveRemote(target,remote,active);
-      const second=await readTarget(target,token,active);if(second.digest!==remote.digest)fail('source-changed');
+      const second=await readTarget(target,token,active,remote.digest);if(second.digest!==remote.digest)fail('source-changed');
       const raw=JSON.stringify(payload),digest=await backupDigest(raw);if(!active())fail('local-changed');
       if(JSON.stringify(binding)!==ledger)fail('local-changed');
       previousDigest=remote.digest;
@@ -565,7 +574,7 @@
       }catch(_){fail('local-changed');}
       preflightBackoff.delete(binding);attempted=true;
       await request('https://api.github.com/gists/'+target.gistId,token,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:{'utacheck.json':{content:raw}}})},confirming);
-      const confirmed=await readTarget(target,token,confirming);if(confirmed.digest!==digest)fail('unknown');
+      const confirmed=await readTarget(target,token,confirming,digest);if(confirmed.digest!==digest)fail('unknown');
       await preserveRemote(target,confirmed,confirming);
       binding.expectedRemoteSha256=digest;binding.status='ready';delete binding.pendingDigest;delete binding.pendingKey;
       delete binding.baselineRetry;group.lastKey=key;group.publishKeyPending=false;delete binding.lastFailure;group.publishWarning=merged.heldLocalShowIds.length?'現配信の公演を保持しています。同じ公演の端末版差分は保留です。':'';await persist(binding);return 'sent';
@@ -600,6 +609,21 @@
     }finally{activeSend=null;release?.();pushing=false;}
   }
   const baselineObservations=new WeakMap();
+  const receiptChecks=new WeakMap();
+  function receiptHint(gid){
+    const target=currentBinding(gid),check=target&&receiptChecks.get(target);
+    return check&&check.receipt===target.pendingDigest?check.hint:'';
+  }
+  function recordReadFailure(target,e){
+    if(!target?.pendingDigest||!['sending','uncertain'].includes(target.status))return;
+    const code=e.reconnectCode;
+    const previous=receiptChecks.get(target),same=previous?.receipt===target.pendingDigest;
+    const transient=code==='transient'||code==='cancelled';
+    const hint=code==='auth'?'接続の確認が必要です':code==='storage'?'端末への保存を再確認中':
+      code==='target'?'配信先の確認が必要です':code==='unknown'?'配信内容を照合中':'通信を再確認中';
+    const delay=transient&&!same?6000:30000;
+    receiptChecks.set(target,{receipt:target.pendingDigest,hint,at:Date.now(),delay:Math.max(delay,e.waitMs||0)});
+  }
   function stableBaseline(target,group,token,digest){
     if(!singleOwner()||!token||!digest||digest!==target.expectedRemoteSha256||digest===target.pendingDigest){
       baselineObservations.delete(target);return false;
@@ -614,7 +638,7 @@
   }
   async function reconcile({silent=false,onlyUncertain=false,includeBlocked=false,groupId,receiptsOnly=false}={}){
     if(!ready()||session||pushing||publishInFlight||S.recoveryDelivery?.version!==2)return;pushing=true;let release;
-    const resolvedIssues=new Set();let confirmed=0;
+    const resolvedIssues=new Set();let confirmed=0,checking=null,receipt;
     try{
       release=recordingInboxAdmitWriter();
       savedTargets();
@@ -624,13 +648,17 @@
         if(target.status==='ready')continue;if(target.status==='prepared')fail('storage');const confirming=target.status==='sending'||target.status==='uncertain';
         if(confirming&&(!target.pendingDigest||!target.pendingKey))fail('unknown');
         const token=S.ghToken,group=S.groups.find(g=>g.id===target.groupId),key=group?.key;
+        const status=target.status,pending=target.pendingDigest,pendingKeyAtRead=target.pendingKey;
+        checking=confirming?target:null;receipt=pending;
         const active=()=>ready()&&!session&&S.ghToken===token&&currentBinding(target.groupId)===target
+          &&target.status===status&&target.pendingDigest===pending&&target.pendingKey===pendingKeyAtRead
           &&S.groups.find(g=>g.id===target.groupId)===group&&!group?.nopub&&group?.gistId===target.gistId&&group?.src===target.src&&group?.key===key;
         if(!group||group.gistId!==target.gistId||group.src!==target.src||group.nopub)fail('target');
         // A receipt concerns the bytes already sent. Subsequent local edits must
         // not prevent reading it or allow an unrelated remote revision to count.
         if(!confirming)currentSendScope(target.groupId);
-        const remote=await readTarget(target,token,active);
+        const remote=await readTarget(target,token,active,confirming?pending:undefined);
+        if(!active())fail('cancelled');
         // Our PATCH body is written with JSON.stringify. Another client can
         // reformat that same JSON while leaving every published field intact.
         const normalizedReceipt=confirming&&remote.digest!==target.pendingDigest
@@ -677,7 +705,8 @@
           RecoveryDeliveryScope.mergePublication(scope,remote.data,payloadFor(S,target.groupId),target.preservedShowIds);
           await preserveRemote(scope,remote,active);rebased=true;
         }
-        const prior=copy(target),g=S.groups.find(g=>g.id===target.groupId),priorKey=g?.lastKey,priorPending=g?.publishKeyPending;
+        if(!active())fail('cancelled');
+        const prior={...target},g=S.groups.find(g=>g.id===target.groupId),priorKey=g?.lastKey,priorPending=g?.publishKeyPending;
         if(normalizedReceipt||remote.digest===target.pendingDigest){target.expectedRemoteSha256=remote.digest;if(g){g.lastKey=target.pendingKey;g.publishKeyPending=false;}}
         if(rebased)target.expectedRemoteSha256=remote.digest;
         if(ownerMerge){
@@ -688,15 +717,18 @@
         if(retry){target.baselineRetry=retry;g.publishKeyPending=true;}
         else {delete target.baselineRetry;delete target.pendingDigest;delete target.pendingKey;}
         baselineObservations.delete(target);
-        try{await persist(target);}catch(error){Object.keys(target).forEach(k=>delete target[k]);Object.assign(target,prior);if(g){g.lastKey=priorKey;g.publishKeyPending=priorPending;}throw error;}
-        confirmed++;
+        try{await persist(target);}catch(error){Object.keys(target).forEach(k=>delete target[k]);Object.assign(target,prior);if(g){g.lastKey=priorKey;g.publishKeyPending=priorPending;}fail('storage');}
+        receiptChecks.delete(target);checking=null;confirmed++;
         const name=g?.name||target.groupName||'配信先';
         if(prior.lastFailure&&S.groups.filter(group=>(group.name||'配信先')===name).length===1)resolvedIssues.add(name+'：'+prior.lastFailure);
         if(S.groups.filter(group=>(group.name||'配信先')===name).length===1)for(const reason of ['配信結果の確認待ち','接続設定の保存確認待ち','配信保留（復旧状況を確認してください）',message({reconnectCode:'unknown'})])resolvedIssues.add(name+'：'+reason);
       }
       if(!silent)alert('既存先の送信結果を確認しました。この確認では再送していません。');if(!silent)render(true);
       return confirmed>0;
-    }catch(e){if(!silent)alert(message(e));return confirmed>0;}finally{
+    }catch(e){
+      if(checking&&checking.pendingDigest===receipt)recordReadFailure(checking,e);
+      if(!silent)alert(message(e));return confirmed>0;
+    }finally{
       if(typeof publishIssues!=='undefined'&&resolvedIssues.size)publishIssues=publishIssues.filter(issue=>!resolvedIssues.has(issue));
       release?.();pushing=false;
       if(typeof renderPublishStatus==='function' && (!receiptsOnly || U.view==='live'))renderPublishStatus();
@@ -711,7 +743,9 @@
       const receipt=['sending','uncertain'].includes(target.status)&&target.pendingDigest&&target.pendingKey;
       if(!receipt&&(target.status!=='blocked'||receiptsOnly))continue;
       const now=Date.now(),previous=lastPendingCheck.get(target);
-      if(previous&&previous.status===target.status&&previous.receipt===target.pendingDigest&&now-previous.at<30000)continue;
+      const check=receiptChecks.get(target);
+      if(check&&check.receipt===target.pendingDigest&&now>=check.at&&now-check.at<check.delay)continue;
+      if(previous&&previous.status===target.status&&previous.receipt===target.pendingDigest&&now>=previous.at&&now-previous.at<(check?.delay||30000))continue;
       lastPendingCheck.set(target,{status:target.status,receipt:target.pendingDigest,at:now});
       confirmed=await reconcile({silent:true,onlyUncertain:true,includeBlocked:!receiptsOnly,groupId:target.groupId,receiptsOnly})||confirmed;
     }
@@ -732,6 +766,6 @@
   document.addEventListener('input',e=>{if(session&&!session.busy&&['rd-file','rd-token','rd-group'].includes(e.target.id)){session.prepared=null;session.token='';session.node.querySelector('#rd-preview').innerHTML='';status('入力が変わりました。もう一度接続先を確認してください。');}},true);
   document.addEventListener('change',e=>{if(session&&!session.busy&&['rd-file','rd-group'].includes(e.target.id)){session.prepared=null;session.token='';session.node.querySelector('#rd-preview').innerHTML='';status('選択が変わりました。もう一度接続先を確認してください。');}},true);
   document.addEventListener('visibilitychange',()=>{if(document.hidden&&!session?.committing)close();});
-  root.RecoveryDelivery=Object.freeze({isSending:target=>activeSend===target&&target.status==='sending',settingsHTML,open,close,canPublish,hasResumed,pending,push,reconcile,reconcilePending,readPreview,inspectHeldDifferences});
+  root.RecoveryDelivery=Object.freeze({receiptHint,isSending:target=>activeSend===target&&target.status==='sending',settingsHTML,open,close,canPublish,hasResumed,pending,push,reconcile,reconcilePending,readPreview,inspectHeldDifferences});
 })(globalThis);
 

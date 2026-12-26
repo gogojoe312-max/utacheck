@@ -1,5 +1,5 @@
 /* HTMLはネットワーク優先。版が一致する静的ファイルは、検証した同じ版のキャッシュを優先。 */
-const CACHE = "utacheck-16.41.58.126";
+const CACHE = "utacheck-16.41.58.127";
 const release = CACHE.slice('utacheck-'.length);
 const ASSETS = [
   "./arrangement-catalog.js", "./arrangement-verification.js", "./arrangement-verification-ui.js",

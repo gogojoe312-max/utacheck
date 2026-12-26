@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.126";
+const APP_VER = "16.41.58.127";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -15918,7 +15918,10 @@ function publicationStatusText(groupId) {
     return pushState;
   }
   if (held.every(t => t.sending)) return "送信中";
-  if (held.some(t => t.unknown)) return "配信結果の確認待ち（" + held.length + "件）";
+  if (held.some(t => t.unknown)) {
+    const hint = groupId && typeof RecoveryDelivery !== "undefined" && RecoveryDelivery.receiptHint?.(groupId);
+    return "配信結果の確認待ち（" + held.length + "件）" + (hint ? "・" + hint : "");
+  }
   return (pushState === "送信中" ? "送信中・" : "") + "配信保留（" + held.length + "件）";
 }
 function renderPublishStatus() {

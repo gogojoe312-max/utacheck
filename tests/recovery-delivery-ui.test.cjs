@@ -950,3 +950,49 @@ for(const mode of ['navigation-and-private-edits','append-feedback','withdraw-fe
    }
  }
 });
+
+for(const failure of ['offline','rate-limit','replaced','different','saved'])test('large pending member packet: '+failure,async()=>{
+ const f=await fixture({unknownPatch:true});await f.check();
+ f.modal().querySelector('#rd-approve').checked=true;f.modal().querySelector('#rd-exclusive').checked=true;
+ f.click('rd-commit');await f.until(()=>f.calls.some(x=>x.action==='pushOne'));
+ await assert.rejects(()=>f.c.RecoveryDelivery.push('g',true));
+ const target=f.c.S.recoveryDelivery.targets[0],g=f.c.S.groups[0];
+ const large=JSON.stringify({...JSON.parse(f.remote()),padding:'x'.repeat(4259192)});
+ const expected=sha(large);target.pendingDigest=expected;
+ const rawURL=target.src.replace('/raw/','/raw/'+'a'.repeat(40)+'/');
+ const api='https://api.github.com/gists/'+target.gistId,requests=[];
+ let now=1000,failOnce=true;
+ f.c.Date=class extends Date{static now(){return now;}};
+ f.c.fetch=async(url,options)=>{
+   requests.push([url,options.method||'GET',Object.keys(options.headers)]);
+   if(url===api){
+     if(failOnce&&failure==='rate-limit'){failOnce=false;return {ok:false,status:429,headers:{get:key=>key==='Retry-After'?'55':null}};}
+     return {ok:true,text:async()=>JSON.stringify({id:target.gistId,public:false,files:{'utacheck.json':{truncated:true,raw_url:rawURL}}})};
+   }
+   if(failOnce&&failure==='offline'){failOnce=false;throw Error('offline');}
+   if(failure==='replaced'){target.pendingKey='a later delivery';}
+   return {ok:true,text:async()=>failure==='different'?large.replace('Correction','Different'):large};
+ };
+ const check=()=>f.c.RecoveryDelivery.reconcilePending({receiptsOnly:true});
+ const before=g.lastKey;
+ if(failure==='offline'||failure==='rate-limit'){
+   assert.equal(await check(),false);assert.equal(target.status,'uncertain');
+   const count=requests.length;
+   now+=failure==='offline'?5999:54999;assert.equal(await check(),false);assert.equal(requests.length,count);
+   now++;
+ }
+ if(failure==='replaced'||failure==='different'){
+   assert.equal(await check(),false);assert.equal(target.status,'uncertain');assert.equal(g.lastKey,before);
+   assert.equal(target.pendingDigest,expected);
+ }else{
+   assert.equal(await check(),true);assert.equal(target.status,'ready');assert.equal(target.expectedRemoteSha256,expected);
+   assert.equal(f.c.RecoveryDelivery.receiptHint('g'),'');
+ }
+ assert(requests.some(([url])=>url===rawURL));
+ for(const [url,method,headers] of requests){
+   assert.equal(method,'GET');
+   if(url===api)assert(headers.includes('Authorization'));
+   else {assert.equal(url,rawURL);assert.deepEqual(headers,[]);}
+ }
+ assert.equal(f.patches(),1);
+});
