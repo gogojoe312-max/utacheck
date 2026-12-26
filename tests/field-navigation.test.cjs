@@ -13,9 +13,11 @@ test('group entry selects the latest actual performance over a newer rehearsal, 
  const f=fixture(),before=f.original();f.run("setShowFilter('r')");assert.equal(f.S.showId,'night');assert.deepEqual(f.calls,[]);assert.equal(f.original(),before);
  f.run("setShowFilter('o')");assert.equal(f.S.showId,'ocha');f.run("setShowFilter('h')");assert.equal(f.S.showId,'mixed');assert.equal(f.original(),before);
 });
-test('initial reload opens latest group show; deliberate old show and background refresh remain stable',()=>{
+test('owner reload and background refresh keep the deliberately selected daytime show or rehearsal',()=>{
  const f=fixture();f.run("selectShow('rh');setShowFilter('r');selectShow('day')");f.calls.length=0;f.run('restoreViewSelection()');assert.equal(f.S.showId,'day');
- f.run('restoreViewSelection(S.showId,true)');assert.equal(f.S.showId,'night');assert.deepEqual(f.calls,[]);
+ f.run('restoreViewSelection(S.showId,true)');assert.equal(f.S.showId,'day');assert.deepEqual(f.calls,[]);
+ f.run("selectShow('rh')");f.calls.length=0;f.S.showId='night';
+ f.run('restoreViewSelection(S.showId,true)');assert.equal(f.S.showId,'rh');assert.deepEqual(f.calls,[]);
 });
 test('latest selection never creates absent ReNY or release-event data, and a rehearsal-only source stays usable',()=>{
  const f=fixture(),before=f.original();assert.equal(f.run("latestPerformance('r').id"),'night');assert.equal(f.original(),before);
