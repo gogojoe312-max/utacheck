@@ -744,9 +744,30 @@
   if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
   return Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.prototype.hasOwnProperty.call(b,k)&&sameMaterial(a[k],b[k]));
  }
+ const concertLive=op=>op?.type==='live-addition'&&op.packet?.version===2&&op.packet.target?.groupName==='ハロコン'
+  &&op.packet.songs?.length&&op.packet.songs.every(x=>x.originalSha256&&x.parsed);
  // A receipt for a packet is not proof that its rows survived storage or were rendered.
  function liveEvidence(state,op){
-  const {show,songs}=op.packet;
+  const {show}=op.packet;
+  let songs=op.packet.songs;
+  if(concertLive(op)){
+   const saved=new Map((state.songs||[]).filter(x=>x.showId===show.id).map(x=>[x.id,x]));
+   // Rebuild only the expected assignments, using the original workbook
+   // spellings. Never add a member to the owner's live state in a read check.
+   try{
+    songs=songs.map(item=>{
+     const row=saved.get(item.id);
+     if(row?.preparedOriginalSha256!==item.originalSha256)throw Error();
+     const ids=new Map((row.preparedWorkbookMembers||[]).map(([id,,name])=>[name,id]));
+     const source=buildSong(item.parsed,{uid:()=>item.id,addMember:name=>{
+      if(!ids.has(name))throw Error();
+      return {id:ids.get(name),name};
+     }});
+     if(!sameMaterial(row.blocks,source.blocks))throw Error();
+     return {id:item.id,title:source.title,lines:JSON.parse(JSON.stringify(source.lines)),roster:source.roster};
+    });
+   }catch(_){return 'LIVE_MISSING_OR_CHANGED';}
+  }
   const stored=state.shows?.find(x=>x.id===show.id&&!x.hidden);
   if(!stored||!Array.isArray(songs)||!songs.length||!songs.every(item=>{
    const row=state.songs?.find(x=>x.id===item.id&&x.showId===show.id&&!x.hidden);
@@ -755,7 +776,7 @@
   }))return 'LIVE_MISSING_OR_CHANGED';
   if(S.recMode||U.view!=='live'||S.showId!==show.id||U.menu||U.sheet||U.picker||U.overview||typeof song!=='function')return 'LIVE_SAVED';
   const selected=song(),item=songs.find(x=>x.id===selected?.id);
-  if(!item||!sameMaterial(selected.lines,item.lines))return 'LIVE_SAVED';
+  if(!item||!sameMaterial(JSON.parse(JSON.stringify(selected.lines||[])),item.lines))return 'LIVE_SAVED';
   const rows=Array.from(document.querySelectorAll('[data-lyric-line] .txt'));
   const needsLabels=item.lines.some(l=>!l.gap&&!l.cut&&l.t?.trim()&&(l.label?.trim()||l.parts?.length));
   if(needsLabels&&!rows.some(el=>{
@@ -789,7 +810,7 @@
    if(box&&(!/^device-[a-f0-9]{32}$/.test(box.clientId)||!Number.isSafeInteger(box.sequence)||box.sequence<0))throw failure('RESULT_STORAGE_UNVERIFIED');
    if(!box){const bytes=crypto.getRandomValues(new Uint8Array(16));box={clientId:'device-'+Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''),sequence:0};}
    const report=root.PreparationResults.build({state,manifest,sourceSha,clientId:box.clientId,sequence:box.sequence+1,appVersion:APP_VER,outcomes});
-   const liveOps=manifest.operations.filter(privateLive);
+   const liveOps=manifest.operations.filter(op=>privateLive(op)||concertLive(op));
    for(const op of liveOps){
     const result=report.operations.find(x=>x.id===op.id);
     if(!result)continue;
@@ -985,7 +1006,7 @@
    // Previously imported shows need a durable readback too. Do it before
    // unrelated REC sessions or original workbooks can interrupt this pass.
    let checkedContext;
-   if(!S.recMode&&!lastLiveSource&&manifest.operations.some(op=>privateLive(op)&&S.shows.some(s=>s.id===op.packet.show.id))){
+   if(!S.recMode&&!lastLiveSource&&manifest.operations.some(op=>(privateLive(op)||concertLive(op))&&S.shows.some(s=>s.id===op.packet.show.id))){
     checkedContext=await reportResults(manifest,source.sourceSha);
    }
    const unapplied=[];
@@ -1072,7 +1093,7 @@
        clearOwnerShowLink();keepCurrentShow();render(true);await saveNow();
       }
       const savedShow=S.shows.find(show=>show.id===showId);
-      if(savedShow && !savedShow.nopub)changedLiveDelivery=true;
+      if(savedShow && (!savedShow.nopub || typeof showHasPublishedSongOverride==='function'&&showHasPublishedSongOverride(savedShow)))changedLiveDelivery=true;
      }
     }
    }

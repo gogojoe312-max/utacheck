@@ -74,7 +74,7 @@
  }
  function existingLiveGroup(current,groupName,adapters){
   const groups=current.groups||[],shows=current.shows||[],songs=current.songs||[];
-  const names=groups.filter(g=>g.id&&(adapters.groupDisplayName?adapters.groupDisplayName(g):g.name)===groupName);
+  const names=groups.filter(g=>g.id&&(groupName==='ハロコン'?g.name:adapters.groupDisplayName?adapters.groupDisplayName(g):g.name)===groupName);
   const showsById=new Map(shows.map(sw=>[sw.id,sw]));
   if(showsById.size!==shows.length)return null;
   const evidence=new Map(names.map(group=>[group.id,new Set()])),boundLiveGroups=new Set();
@@ -106,15 +106,49 @@
   if(candidates.length!==1||groups.filter(g=>g.id===candidates[0].id).length!==1)return null;
   const group=candidates[0];return {group,scoped:evidence.get(group.id)};
  }
+ // Only an unambiguous sole performing artist in the source credit authorizes
+ // this default. Never infer from a title, a member, or a partial match.
+ function concertDestination(state,credit){
+  const text=String(credit||'').normalize('NFKC').split('/');
+  if(text.length>2)return '';
+  const key=value=>String(value||'').normalize('NFKC').replace(/\s/g,'').toLowerCase().replace(/^ロージ-クロニクル$/,'ロージークロニクル');
+  const artist=key(text.at(-1).split(/作詞|作曲|編曲/)[0]);
+  if(!['ochanorma','ロージークロニクル'].includes(artist))return '';
+  const matches=(state.groups||[]).filter(g=>key(g.name)===artist&&g.id&&g.gistId&&!g.hidden&&!g.archived&&!g.archive&&publishesLiveShows(g));
+  return matches.length===1&&state.groups.filter(g=>g.id===matches[0].id).length===1?matches[0].id:'';
+ }
+ function routeConcert(state,operation,sw,receipt){
+  const packet=operation.packet;
+  if(packet.target.publish===false||receipt.concertRouting||sw.archive||sw.archived||
+    !state.groups?.some(g=>g.id===sw.groupId&&g.name==='ハロコン'&&!g.recordingOnly))return state;
+  const originals=new Map(packet.songs.map(item=>[item.id,item]));
+  let routed=false;
+  const songs=state.songs.map(so=>{
+   if(so.showId!==sw.id||so.groupId!==sw.groupId||so.nopub||so.hidden||so.archive||so.archived||so.recoveredFromOriginalExcel||
+      own(so,'memberDeliveryOverride')||own(so,'deliveryGroupId'))return so;
+   const item=originals.get(so.id);
+   if(!item||item.originalSha256!==so.preparedOriginalSha256||so.title!==(item.parsed?.title||item.title)||
+     (item.parsed&&so.credit!==item.parsed.credit))return so;
+   const id=concertDestination(state,so.credit);
+   if(!id)return so;
+   routed=true;
+   return {...so,groupId:id,deliveryGroupId:id,memberDeliveryOverride:true};
+  });
+  if(!routed)return state;
+  return {...state,songs,shows:state.shows.map(x=>x===sw?{...sw,deliveryMode:'song'}:x),
+   privatePreparations:{...state.privatePreparations,[operation.id]:{...receipt,concertRouting:true}}};
+ }
  // A validated v2 packet plus its original receipt identifies the old importer flag.
  // Native show-level opt-outs use numeric 1. Song-level opt-outs stay on the songs.
  function repairLiveShowDelivery(state,operation,adapters={}){
   if(operation?.type!=='live-addition'||operation.packet?.app!=='utacheck-live-addition'||operation.packet.version!==2)return state;
   const receipt=state.privatePreparations?.[operation.id],{show,target,songs}=operation.packet;
-  if(!receipt||receipt.type!==operation.type||receipt.sha256!==operation.sha256||!show?.id||!target||!songs?.length||!publicationRequested(operation))return state;
+  if(!receipt||receipt.type!==operation.type||receipt.sha256!==operation.sha256||!show?.id||!target||!songs?.length)return state;
   const matches=(state.shows||[]).filter(sw=>sw.id===show.id),sw=matches[0];
   if(matches.length!==1||sw.nopub!==true||sw.hidden||sw.recoverySource||sw.recoveredSourceShowId||sw.deliveryMode
    ||own(sw,'deliveryGroupId')&&sw.deliveryGroupId!==sw.groupId)return state;
+  if(target.groupName==='ハロコン')return routeConcert(state,operation,sw,receipt);
+  if(!publicationRequested(operation))return state;
   const group=existingLiveGroup(state,target.groupName,adapters)?.group;
   if(!group||group.id!==sw.groupId||!publishesLiveShows(group))return state;
   const owned=(state.songs||[]).filter(song=>song.showId===sw.id);
@@ -276,7 +310,7 @@
     ...(originalMembers.length?{preparedWorkbookMembers:originalMembers}:{})};
   });
   return {state:{...current,members:newMembers.length?members.concat(newMembers):members,
-   shows:[...shows,{...incoming,groupId:group.id,...(publicationRequested(operation)&&publishesLiveShows(group)?{}:{nopub:true})}],songs:[...songs,...added]},shows:1,songs:added.length};
+   shows:[...shows,{...incoming,groupId:group.id,...(groupName!=='ハロコン'&&publicationRequested(operation)&&publishesLiveShows(group)?{}:{nopub:true})}],songs:[...songs,...added]},shows:1,songs:added.length};
  }
  function mergeLive(current,packet){
   only(packet,['app','version','group','show','members','songs'],['source']);
@@ -522,8 +556,9 @@
   const counts=operation.type==='original-excel'?{linked:result.linked,stored:result.stored,unmatched:result.unmatched,...(result.targetSha256?{targetSha256:result.targetSha256}:{})}:{};
   const updatedReceipt=receipt?(operation.type==='original-excel'&&result.targetSha256&&result.targetSha256!==receipt.targetSha256?{...receipt,...counts}:receipt):{sha256:operation.sha256,type:operation.type,at:now,...counts,
     ...(operation.type==='live-addition'&&operation.packet.version===1?{showId:operation.packet.show.id}:{})};
-  return {...result,status:'applied',state:{...result.state,privatePreparations:{...ledger,[operation.id]:updatedReceipt}}};
+  const state={...result.state,privatePreparations:{...ledger,[operation.id]:updatedReceipt}};
+  return {...result,status:'applied',state:operation.packet?.target?.groupName==='ハロコン'?repairLiveShowDelivery(state,operation,adapters):state};
  }
- const api=Object.freeze({validate,apply,digest,superseded,repairLiveShowDelivery,checkOriginalExcel,mergeLive,mergeLiveUpdate,mergeMaterialUpdate,mergeRecordingSong});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrivatePreparation=api;
+ const api=Object.freeze({validate,apply,digest,superseded,concertDestination,repairLiveShowDelivery,checkOriginalExcel,mergeLive,mergeLiveUpdate,mergeMaterialUpdate,mergeRecordingSong});if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.PrivatePreparation=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
 

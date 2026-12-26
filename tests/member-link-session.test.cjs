@@ -168,3 +168,22 @@ test('large mobile libraries keep every lyric and note under quota, including va
   const broken=JSON.parse(stored);broken.rows.notes[0][0]=-1;stored=JSON.stringify(broken);
   assert.equal(session.open(link,fresh(),storage,codec).state.songs.length,0);
 });
+
+test('retiring a publication keeps only the version for that source and blocks delayed saves',()=>{
+  const entries=new Map(),storage={getItem:key=>entries.get(key)||null,setItem:(key,val)=>entries.set(key,val)};
+  const older=session.open({src:first},fresh(),storage);
+  receive(older.state);
+  assert(older.save(older.state));
+  const separate=session.open({src:other},fresh(),storage);
+  receive(separate.state);
+  assert(separate.save(separate.state));
+  const reader=session.open({src:first},fresh(),storage);
+  assert(reader.withdraw(124));
+  older.state.seen={song:1};
+  assert.equal(older.save(older.state),false);
+  const restored=session.open({src:first},fresh(),storage).state;
+  assert.equal(restored.setlistVer,124);
+  assert.deepEqual(restored.songs,[]);
+  assert.deepEqual(restored.pubNotes,[]);
+  assert.equal(session.open({src:other},fresh(),storage).state.songs.length,1);
+});

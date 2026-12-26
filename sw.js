@@ -1,5 +1,5 @@
 /* HTMLはネットワーク優先。版が一致する静的ファイルは、検証した同じ版のキャッシュを優先。 */
-const CACHE = "utacheck-16.41.58.128";
+const CACHE = "utacheck-16.41.58.129";
 const release = CACHE.slice('utacheck-'.length);
 const ASSETS = [
   "./arrangement-catalog.js", "./arrangement-verification.js", "./arrangement-verification-ui.js",
@@ -14,6 +14,11 @@ const ASSETS = [
 // Keep credentials, private responses and links with parameters out of it.
 const scope = self.registration?.scope || self.location.origin + '/';
 const shell = new Set(ASSETS.map(path => new URL(path, scope).href));
+// A partial document can contain the app.js tag but lack its dependencies.
+function completeShell(html) {
+  return html.includes('id="app"') && /<script\s+src="app\.js\?v=\d+(?:\.\d+)+"/.test(html)
+    && /<\/html>\s*$/i.test(html);
+}
 self.addEventListener("install", e => {
   e.waitUntil((async () => {
     const cache = await caches.open(CACHE);
@@ -27,7 +32,8 @@ self.addEventListener("install", e => {
       // Do not activate an old HTML/app pair under a new release during a CDN rollout.
       if (url === scope || url === new URL('index.html',scope).href || url === new URL('app.js',scope).href) {
         const marker = url.endsWith('/app.js') ? 'const APP_VER = "' + release + '";' : 'src="app.js?v=' + release + '"';
-        if (!(await response.clone().text()).includes(marker)) throw Error('Offline shell version mismatch');
+        const body = await response.clone().text();
+        if (!body.includes(marker) || (!url.endsWith('/app.js') && !completeShell(body))) throw Error('Offline shell version mismatch');
       }
       await cache.put(url, response);
     }));
@@ -63,14 +69,28 @@ self.addEventListener("fetch", e => {
       if (hit) return hit;
     }
     try {
-      const network = fetch(req, {cache:'no-store'});
-      // A captive or stalled connection need not keep an installed app blank.
-      let timer;
-      const response = documentRequest
-        ? await Promise.race([network, new Promise(resolve => {
-            timer = setTimeout(() => resolve(cached().then(hit => hit || network)), 5000);
-          })]).finally(() => clearTimeout(timer))
-        : await network;
+      if (documentRequest) {
+        // fetch resolves at headers. Keep the deadline active through the HTML
+        // body and accept newer complete releases without waiting for a new SW.
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const network = fetch(req, {cache:'no-store',signal:controller?.signal}).then(async response => {
+          if (response.redirected) return response;
+          if (response.status === 200 && completeShell(await response.clone().text())) return response;
+          // Preserve authorization failures and all other unrelated statuses.
+          if (response.status < 500 && ![200,204,404,408,429].includes(response.status)) return response;
+          return (await cached()) || response;
+        });
+        let timer;
+        const result = await Promise.race([network, new Promise(resolve => {
+          timer = setTimeout(() => resolve(null), 5000);
+        })]).finally(() => clearTimeout(timer));
+        if (result) return result;
+        const hit = await cached();
+        if (!hit) return await network;
+        controller?.abort();
+        return hit;
+      }
+      const response = await fetch(req, {cache:'no-store'});
       if (response.status < 500) return response;
       return (await cached()) || response;
     } catch (_) {

@@ -26,6 +26,15 @@ async function checkLiveNoteInput(page,width,{screenshot}){
   await page.locator('#memo').fill('');await page.locator('.note-close').click();
   await open();await page.locator('#memo').fill('合成LIVE指摘の保存を確認');await page.locator('.note-close').click();
   await page.waitForFunction(()=>!U.sheet&&S.notes.length===1);
+  await page.locator('[data-lyric-line="1"] .txt [data-c="1"]').click();
+  assert.deepEqual(await page.locator('.quick-four button').allTextContents(),['音程','リズム','ニュアンス','良い']);
+  const quickLabels='長さ揃える・喉・ハモ歌う・がならない';
+  for(const [input,label] of [['ながさ','長さ揃える'],['のど','喉'],['はも','ハモ歌う'],['がな','がならない'],['ながさ のど はも がな',quickLabels]]){
+   await page.locator('#memo').fill(input);
+   await page.waitForFunction(label=>document.querySelector('#note-recognized')?.textContent==='→ '+label,label);
+  }
+  await page.locator('.note-close').click();
+  await page.waitForFunction(()=>!U.sheet&&S.notes.length===2);
   await page.evaluate(async()=>{await saveNow();if(saveErr)throw Error('Note save failed');});
   assert.equal(await page.evaluate(()=>JSON.stringify(S.songs)===__noteBefore),true,'Opening, typing and committing preserve every song and source row');
   // A note-only revision must not serialize unrelated original worksheets.
@@ -37,11 +46,14 @@ async function checkLiveNoteInput(page,width,{screenshot}){
   await page.reload();await page.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
   assert.equal(await page.evaluate(()=>S.notes.find(n=>n.songId==='fast-note-0')?.memo),'合成LIVE指摘の保存を確認');
   assert.equal(await page.evaluate(()=>S.songs.length),836);
+  assert.equal(await page.evaluate(()=>S.notes.find(n=>n.songId==='fast-note-0'&&n.lineIdx===1)?.tags.map(tagName).join('・')),quickLabels);
   await page.evaluate(()=>{const wire=publicationData('fast-note-group');S.viewer=true;S.deviceId='separate-note-member-device';S.notes=[];applySetlist(wire);Object.assign(U,{view:'live',songIdx:0,overview:false,memberName:'',sheet:null,menu:null,picker:false});renderPointers.clear();scrollingUntil=0;render(true);});
 
   assert.equal(await page.evaluate(()=>S.pubNotes.filter(n=>n.memo==='合成LIVE指摘の保存を確認').length),1);
   const received=page.locator('#app .reading-notes > div').filter({hasText:'合成LIVE指摘の保存を確認'});
   assert.equal(await received.count(),1,'The received note is rendered on the member lyric screen');assert(await received.isVisible());
+  const typed=page.locator('#app .reading-notes > div').filter({hasText:quickLabels});
+  assert.equal(await typed.count(),1);assert(await typed.isVisible());
   await screenshot(page,width,'live-note-received');
  }finally{
   await page.evaluate(async saved=>{
@@ -49,6 +61,6 @@ async function checkLiveNoteInput(page,width,{screenshot}){
    S=JSON.parse(saved.state);Object.keys(U).forEach(k=>delete U[k]);Object.assign(U,JSON.parse(saved.ui));startupRecoveryNetworkHold=saved.hold;saveErr=false;renderPointers.clear();scrollingUntil=0;pendingRender=false;save();await saveNow();window.qaContent=()=>JSON.stringify(Object.fromEntries(['groups','shows','songs','rsongs','notes','memos','staffMemos','recs','plan'].map(k=>[k,S[k]])));render();
   },saved);
  }
- return {liveNoteWritableTrustedFocus:true,liveNoteNoWholeLibraryCheckpoint:true,liveNoteInputDOMPreserved:true,liveNoteSaveReloadAndReceive:true,unrelatedArrangementNotSerialized:true};
+ return {quickFlickLabelsReloaded:true,liveNoteWritableTrustedFocus:true,liveNoteNoWholeLibraryCheckpoint:true,liveNoteInputDOMPreserved:true,liveNoteSaveReloadAndReceive:true,unrelatedArrangementNotSerialized:true};
 }
 module.exports={checkLiveNoteInput};

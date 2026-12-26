@@ -106,6 +106,7 @@
         if (previous) {
           const cache = JSON.parse(previous);
           let data = cache?.src === src ? cache.data : null;
+          if (data && cache.withdrawn && Number.isFinite(data.setlistVer)) state.setlistVer = data.setlistVer;
           if (data && cache.rows) data = restoreRows(data,cache.rows);
           if (data && 'songLib' in data) {
             // An incomplete index must never silently replace missing lyrics with empty lines.
@@ -148,7 +149,21 @@
         return true;
       } catch (_) { return false; }
     }
-    return {state,save};
+    function withdraw(version) {
+      if (!src || !storage || !Number.isFinite(version) || version <= 0) return false;
+      try {
+        const stored = storage.getItem(cacheKey);
+        if (stored && stored !== previous) {
+          const latest = JSON.parse(stored);
+          if (latest?.src !== src || latest.data?.setlistVer > version) return false;
+        }
+        const raw = JSON.stringify({src,withdrawn:true,data:{setlistVer:version}});
+        storage.setItem(cacheKey,raw);
+        previous = raw;
+        return true;
+      } catch (_) { return false; }
+    }
+    return {state,save,withdraw};
   }
 
   const api = Object.freeze({parse,open});
