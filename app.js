@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.124";
+const APP_VER = "16.41.58.125";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1945,10 +1945,11 @@ function restoreViewSelection(previousShowId = S.showId, initial = false) {
   const selected = available.find(sw => sw.id === saved.showId);
   const fallback = available.find(sw => sw.id === S.showId) || available[0];
   S.showId = (selected || fallback || {}).id || "";
-  const concerts = initial && selected && U.showFilter && !VIEW() ? ownerConcertGroupIds() : null;
-  if (initial && !(concerts?.has(U.showFilter) && ownerConcertShow(selected, concerts))) {
-    const latest = latestPerformance(VIEW() ? S.groupId : U.showFilter || (selected && showDeliveryGroupId(selected)) || S.groupId);
-    if (latest) { S.showId = latest.id; if (VIEW()) U.allShows = false; }
+  // The member landing page follows the latest performance. An owner may
+  // still be checking an older rehearsal, including one for the same artist.
+  if (initial && VIEW()) {
+    const latest = latestPerformance(S.groupId);
+    if (latest) { S.showId = latest.id; U.allShows = false; }
   }
   if (!VIEW()) {
     if (selected && validGroup(saved.groupId)) S.groupId = saved.groupId;
@@ -1957,9 +1958,48 @@ function restoreViewSelection(previousShowId = S.showId, initial = false) {
     syncShowGroup();
   }
   if (S.showId !== previousShowId) U.songIdx = 0;
+  if (initial && selected && !VIEW()) restoreOwnerReading();
   // Keep a missing preference: its show may arrive with the next cloud read.
   // Only a new deliberate selection replaces it.
   return !!selected;
+}
+// This device's reading position is independent of edits, backups and delivery.
+// Never use song order as identity, even within a single show.
+const ownerReadingKey = "utacheck.selection:editor:live";
+let pendingReading = null, activeReading = null, readingTimer = 0, lastReading = "";
+function restoreOwnerReading() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(ownerReadingKey)); } catch (_) { return; }
+  if (saved?.version !== 1 || saved.showId !== S.showId || !saved.songId ||
+      typeof saved.songId !== "string" || !Number.isFinite(saved.top) || saved.top < 0) return;
+  const index = S.songs.filter(row => row.showId === S.showId).findIndex(row => row.id === saved.songId);
+  if (index < 0) return;
+  U.songIdx = index;
+  pendingReading = saved;
+}
+function saveOwnerReading() {
+  clearTimeout(readingTimer); readingTimer = 0;
+  const row = activeReading;
+  if (!row || !row.sc.isConnected || preview || previewLoading || VIEW() || S.recMode ||
+      row.showId !== S.showId || !recordingInboxCanWrite()) return;
+  const value = JSON.stringify({version:1, showId:row.showId, songId:row.songId, top:Math.max(0,row.sc.scrollTop)});
+  if (lastReading === value) return;
+  try { recordingInboxStorageSet(ownerReadingKey, value); lastReading = value; } catch (_) {}
+}
+function trackOwnerReading(sc) {
+  clearTimeout(readingTimer); readingTimer = 0;
+  activeReading = null;
+  if (!sc || preview || previewLoading || S.recMode || VIEW() || U.view !== "live" || U.overview ||
+      !S.showId || readViewSelection()?.showId !== S.showId) return;
+  const songId = song()?.id;
+  if (!songId) return;
+  activeReading = {sc, showId:S.showId, songId};
+  sc.addEventListener("scroll", () => {
+    if (sc === activeReading?.sc && !readingTimer) readingTimer = setTimeout(saveOwnerReading, 100);
+  }, {passive:true});
+  if (pendingReading?.showId === S.showId && pendingReading.songId === songId) sc.scrollTop = pendingReading.top;
+  pendingReading = null;
+  saveOwnerReading();
 }
 function readRecordingSelection() {
   if (preview || VIEW()) return null;
@@ -2040,6 +2080,8 @@ function openLatestOwnerLaunchShow(addedIds) {
       ownerLinkedShowId() || /^#[ge]=/.test(location.hash) || startupRecoverySourceKind || typingNow() ||
       renderPointers.size || Date.now() < scrollingUntil || pitchStartPending || PT.on || micStream) return;
   const selected = S.shows.find(sw => sw.id === S.showId);
+  // A silent receipt may populate a blank device, never take over an open show.
+  if (selected && !selected.hidden && S.songs.some(row => row.showId === selected.id)) return;
   const fresh = ownerPrivateLiveRows(addedIds)[0]?.show;
   const latest = fresh || latestPerformance(U.showFilter || showDeliveryGroupId(selected) || S.groupId);
   if (latest && latest.id !== S.showId && addedIds.includes(latest.id) && openOwnerLiveShow(latest.id)) render();
@@ -4895,7 +4937,7 @@ window.addEventListener("unhandledrejection", (e) => {
 window.addEventListener("pageshow", () => {
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   keepLinkInURL();
-  if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.ghToken && S.bkGistId) checkOther();
+  if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.ghToken && S.bkGistId) checkOther(false, true);
   if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.src && !S.groups.some((g) => g.gistId)) syncSetlist(false);
 });
 document.addEventListener("pointerdown", keepAwake, true);
@@ -7036,6 +7078,7 @@ function render(background = false) {
   }
   const sc = app.querySelector(".scroll");
   if (sc && sameView) sc.scrollTop = st;
+  if (typeof trackOwnerReading === "function") trackOwnerReading(pend ? null : sc);
   if (keepSectionTabs) app.querySelectorAll("[data-section-strip]").forEach(el => {
     if (sectionPositions.has(el.dataset.sectionStrip)) el.scrollLeft = sectionPositions.get(el.dataset.sectionStrip);
   });
@@ -17551,10 +17594,16 @@ async function checkOther(strict = false) {
     });
     if (!dirty && !removesSavedWork) {
       const tk = S.ghToken, bk = S.bkGistId, bkk = S.bkKey, ep = S.editPass, currentShowId = S.showId;
+      const navigation = {showId:currentShowId, recMode:S.recMode, liveShow:S.liveShow, rsongId:S.rsongId};
+      const currentSongId = !S.recMode && S.songs.filter(row => row.showId === currentShowId)[U.songIdx]?.id;
       Object.keys(S).forEach((k) => { delete S[k]; });
-      Object.assign(S, fromBackup(obj.state));
+      Object.assign(S, fromBackup(obj.state), navigation);
       S.ghToken = tk; S.bkGistId = bk; S.bkKey = bkk; S.editPass = ep;
       restoreViewSelection(currentShowId);
+      if (currentSongId && S.showId === currentShowId) {
+        const index = S.songs.filter(row => row.showId === currentShowId).findIndex(row => row.id === currentSongId);
+        if (index >= 0) U.songIdx = index;
+      }
       S.bkSeen = at; S.bkAt = at; S.bkHash = bkSignature();
       save(); otherAt = 0;
       render();
@@ -17778,8 +17827,8 @@ const flushSheet = () => { if (U.sheet && sheetHasInput()) { clearTimeout(sheetT
 window.addEventListener("pagehide", () => { if (!recordingInboxCanWrite()) {
   if (typeof memberReaderActive === 'function' && memberReaderActive()) saveMemberCache();
   return;
-} flushSheet(); commitFields(); save(); saveNow(); });
-document.addEventListener("visibilitychange", () => { if (document.hidden && recordingInboxCanWrite()) { flushSheet(); commitFields(); save(); saveNow(); } });
+} saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && recordingInboxCanWrite()) { saveOwnerReading(); flushSheet(); commitFields(); save(); saveNow(); } });
 window.addEventListener("hashchange", () => {
   // A browser can follow a shared link in the tab already showing diagnostics.
   if (typeof startupPhase !== "undefined" && startupPhase === "blocked" && /^#g=/.test(location.hash)) {

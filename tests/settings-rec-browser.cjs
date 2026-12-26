@@ -93,6 +93,15 @@ async function readableTitles(page,rec){
  try{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=process.env.QA_BASE_URL||'http://127.0.0.1:'+server.address().port;
   const allowedOrigin=new URL(origin).origin;
+  // During a native reload a saved synthetic token may be read before the
+  // page-specific source is installed. Answer that identity probe locally
+  // with an explicit denial. Aborting mid-navigation can itself raise a
+  // WebKit page error. Keep counting it as blocked, never allow a network call.
+  const blockIdentity = ctx => ctx.route('https://api.github.com/user', route => {
+   if (route.request().method() !== 'GET') return route.fallback();
+   blocked.push({origin:'https://api.github.com',method:'GET'});
+   return route.fulfill({status:401,contentType:'application/json',body:'{}'});
+  });
   browser=await playwright[engine].launch({headless:true});
   for(const width of [320,390]){
    const context=engine==='webkit'
@@ -108,6 +117,8 @@ async function readableTitles(page,rec){
     await require('./startup-retry-browser-helper.cjs').checkStartupRetry(startupContext,origin);
    } finally {await startupContext.close();}
    await require('./safe-reopen-browser-helper.cjs').checkSafeReopen(browser,origin,width,screenshot);
+   await require('./owner-stays-browser-helper.cjs').checkOwnerStays(browser,origin,width,screenshot);
+   await blockIdentity(context);
    const page=await context.newPage();page.setDefaultTimeout(20000);let promptReply=null,confirmReply=false;
    page.on('pageerror',e=>errors.push(e.stack||e.message));
    page.on('dialog',async dialog=>{dialogs.push({type:dialog.type(),message:dialog.message()});if(dialog.type()==='confirm'&&confirmReply){confirmReply=false;await dialog.accept();}else if(dialog.type()==='prompt'&&promptReply!==null){const reply=promptReply;promptReply=null;await dialog.accept(reply);}else await dialog.dismiss();});
@@ -204,6 +215,7 @@ async function readableTitles(page,rec){
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
    contexts.add(headcountContext);
    await headcountContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());if(url.origin!==allowedOrigin||request.method()!=='GET'){blocked.push({origin:url.origin,method:request.method()});return route.abort('blockedbyclient');}return route.continue();});
+   await blockIdentity(headcountContext);
    const headcountPage=await headcountContext.newPage();headcountPage.setDefaultTimeout(20000);headcountPage.on('pageerror',e=>errors.push(e.stack||e.message));headcountPage.on('dialog',d=>d.dismiss());
    await headcountPage.clock.install();
    await headcountPage.goto(origin);await headcountPage.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
@@ -212,6 +224,7 @@ async function readableTitles(page,rec){
     ? await playwright.webkit.launchPersistentContext(fs.mkdtempSync(path.join(require('node:os').tmpdir(),'utacheck-dot-webkit-')),{headless:true,viewport:{width,height:844},serviceWorkers:'block'})
     : await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
    contexts.add(dotContext);await dotContext.route('**/*',route=>{const request=route.request(),url=new URL(request.url());return url.origin===allowedOrigin&&request.method()==='GET'?route.continue():route.abort('blockedbyclient');});
+   await blockIdentity(dotContext);
    const dotPage=await dotContext.newPage();dotPage.on('pageerror',e=>errors.push(e.stack||e.message));dotPage.on('dialog',d=>d.dismiss());await dotPage.goto(origin);await dotPage.waitForFunction(()=>normalStartupInitialized);
    const dotRecResult=await checkRecordingPreparation(dotPage,width,{screenshot});
    await dotPage.unroute("https://api.github.com/**");
