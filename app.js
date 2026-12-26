@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.127";
+const APP_VER = "16.41.58.128";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -4935,7 +4935,8 @@ window.addEventListener("unhandledrejection", (e) => {
   showFatal((e && e.reason && e.reason.message) || "不明な理由", e && e.reason);
 });
 
-window.addEventListener("pageshow", () => {
+window.addEventListener("pageshow", event => {
+  if (!event.persisted && typeof memberReaderActive === 'function' && memberReaderActive()) return;
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;
   keepLinkInURL();
   if (!(typeof ownerLightMode==='function' && ownerLightMode()) && S.ghToken && S.bkGistId) checkOther(false, true);
@@ -8754,8 +8755,7 @@ function viewerAssignmentIds(ids, so, original=false, formal=viewerMembers()) {
   for(const id of ids||[])expand(id,new Set());
   return out;
 }
-function viewerAssignmentNames(ids, so, original=false) {
-  const formal=viewerMembers();
+function viewerAssignmentNames(ids, so, original=false, formal=viewerMembers()) {
   return viewerAssignmentIds(ids,so,original,formal).map(id=>formal.find(m=>m.id===id)?.name||(S.members||[]).find(m=>m.id===id)?.name)
     .filter(Boolean).map(compactMemberLabel).join('・');
 }
@@ -8800,9 +8800,14 @@ function memberNoteLocation(n) {
   const end = n.from == null && Number.isInteger(n.lineEnd) ? Math.max(start, Math.min(n.lineEnd, lines.length - 1)) : start;
   const text = i => String(lines[i]?.t || "").trim();
   const isLyric = i => !lines[i].cut && !lines[i].gap && !!text(i) && !(lines[i].sec && text(i) === String(lines[i].sec).trim());
-  const lyricRows = lines.map((_,i) => i).filter(isLyric);
-  const previous = lyricRows.filter(i => i < start).at(-1);
-  const next = lyricRows.find(i => i > end);
+  // Only the nearest two lyric rows matter. Older WebKit lacks Array.at.
+  let previous, next;
+  for (let i = start - 1; i >= 0; i--) {
+    if (lines[i] && isLyric(i)) { previous = i; break; }
+  }
+  for (let i = end + 1; i < lines.length; i++) {
+    if (lines[i] && isLyric(i)) { next = i; break; }
+  }
   let section = "";
   for (let i = start; i >= 0; i--) {
     if (typeof lines[i].sec === "string" && lines[i].sec.trim()) { section = lines[i].sec.trim(); break; }
@@ -8832,7 +8837,7 @@ function memberLyricHTML(n) {
   const text = [ ...(lines[n.lineIdx]?.cut ? [] : [first]), ...lines.slice(n.lineIdx + 1, Math.max(n.lineIdx, end) + 1).filter(line => !line.cut).map(line => line.t || "")].join("\n");
   return text.trim() ? highlight(text) : '<span class="member-caption">歌詞のない箇所</span>';
 }
-function memberNoteBody(n, showMembers = true) {
+function memberNoteBody(n, showMembers = true, formal) {
   const tags = (n.tags || []).map(tag => `<span class="member-note-tag">${h(tagName(tag))}</span>`).join("");
   const at = memberNoteLocation(n);
   return `${at?.label || tags || n.pitch ? `<div class="member-note-top">${at?.label ? `<div class="member-note-location">${h(at.label)}</div>` : ""}
@@ -8840,18 +8845,21 @@ function memberNoteBody(n, showMembers = true) {
     ${at?.previous ? `<div class="member-lyric-context"><span>前</span>${h(at.previous)}</div>` : ""}
     <div class="member-lyric">${memberLyricHTML(n)}</div>
     ${at?.next ? `<div class="member-lyric-context"><span>次</span>${h(at.next)}</div>` : ""}
-    ${showMembers ? `<div class="member-note-members"><span>対象メンバー</span><span>${h((VIEW() ? viewerAssignmentNames(n.memberIds,S.songs.find(so=>so.id===n.songId)) : names(n.memberIds)) || "全員")}</span></div>` : ""}
+    ${showMembers ? `<div class="member-note-members"><span>対象メンバー</span><span>${h((VIEW() ? viewerAssignmentNames(n.memberIds,S.songs.find(so=>so.id===n.songId),false,formal) : names(n.memberIds)) || "全員")}</span></div>` : ""}
     ${n.memo ? `<div class="member-note-memo">${h(n.memo)}</div>` : ""}${handHTML(n)}`;
 }
-function viewerSummaryBody() {
+function viewerSummaryBody(projectedNotes) {
   const selected = restoreViewerMember();
   const byMember = !!selected;
-  const all = shownNotes().filter(noteInArrangement);
+  // Share the current display roster for this render only. Resolve each
+  // note's blocks and staged substitutions against its own song as before.
+  const formal = viewerMembers();
+  const all = projectedNotes || shownNotes().filter(noteInArrangement);
   const selectedIds=new Set(selected?viewerMemberIds(selected.id):[]);
-  const ns = byMember && selected ? all.filter(n => !(n.memberIds || []).length || viewerAssignmentIds(n.memberIds,S.songs.find(so=>so.id===n.songId)).some(id=>selectedIds.has(id))) : all;
+  const ns = byMember && selected ? all.filter(n => !(n.memberIds || []).length || viewerAssignmentIds(n.memberIds,S.songs.find(so=>so.id===n.songId),false,formal).some(id=>selectedIds.has(id))) : all;
   const picker = `<label class="summary-show-picker member-picker"><span>メンバー</span>
     <select id="summary-member" aria-label="メンバー"><option value="">全員</option>
-    ${viewerMembers().map(m => `<option value="${h(m.id)}" ${selected && selected.id === m.id ? "selected" : ""}>${h(compactMemberLabel(m.name))}</option>`).join("")}</select></label>
+    ${formal.map(m => `<option value="${h(m.id)}" ${selected && selected.id === m.id ? "selected" : ""}>${h(compactMemberLabel(m.name))}</option>`).join("")}</select></label>
     <p class="member-hint">${selected ? h(compactMemberLabel(selected.name)) + "さんへの指摘と、全員共通の総括を表示しています。" : "名前を選ぶと、自分への指摘を表示します。"}</p>`;
   const cards = summarySongs().map(so => {
     const notes = ns.filter(n => n.songId === so.id && n.showId === so.showId).sort((a,b) => a.lineIdx - b.lineIdx);
@@ -8861,7 +8869,7 @@ function viewerSummaryBody() {
       <div class="member-song-head"><div class="grow">${U.allShows ? `<div class="member-caption">${h(showName(so.showId))}</div>` : ""}<h3>${h(songName(so))}</h3></div></div>
       ${memo ? `<div class="song-summary"><h4>総括 <span>全員共通</span></h4><div>${h(memo)}</div></div>` : ""}
       ${notes.length ? `<h4 class="member-notes-title">${byMember && selected ? h(compactMemberLabel(selected.name)) + "さんへの指摘" : "指摘"}</h4>
-        ${notes.map(n => `<button class="member-note member-note-link" data-act="summary-note" data-id="${h(so.id)}" data-i="${n.lineIdx}" data-note="${h(n.id || "")}"><span class="member-note-arrow" aria-hidden="true">›</span>${memberNoteBody(n, !byMember || !selected || !(n.memberIds || []).length)}<span class="sr-only">歌詞で見る</span></button>`).join("")}`
+        ${notes.map(n => `<button class="member-note member-note-link" data-act="summary-note" data-id="${h(so.id)}" data-i="${n.lineIdx}" data-note="${h(n.id || "")}"><span class="member-note-arrow" aria-hidden="true">›</span>${memberNoteBody(n, !byMember || !selected || !(n.memberIds || []).length, formal)}<span class="sr-only">歌詞で見る</span></button>`).join("")}`
         : `<p class="member-hint">${byMember && selected ? h(compactMemberLabel(selected.name)) + "さんへの個別の指摘はありません。" : "個別の指摘はありません。"}</p>`}
     </section>`;
   }).join("");
@@ -9001,7 +9009,7 @@ function viewSummary() {
     </div>`;
 
   let body = "";
-  if (VIEW() && (U.mode === "member" || U.mode === "song")) body = viewerSummaryBody();
+  if (VIEW() && (U.mode === "member" || U.mode === "song")) body = viewerSummaryBody(ns0);
   else if (!ns0.length) body = `<p style="padding:40px;text-align:center;color:var(--dim);font-size:14px">この公演の記録はまだありません。</p>`;
   else if (U.mode === "member") {
     // 登録した名簿の順（＝年齢順）に並べ、グループごとに見出しを付ける
@@ -17054,6 +17062,7 @@ const srcUrl = () => latestRaw(S.src) || "./setlist.json";
 
 let syncErr = "", syncAt = 0, syncBackoff = 0, justUpdated = 0, askedKey = false;
 let memberReadSequence = 0, acceptedMemberRead = 0;
+let activeMemberRead = null;
 async function fetchSetlist(request = ++memberReadSequence) {
   if(typeof memberReaderActive==='function' && memberReaderActive()){
     if (!VIEW() || !S.src || S.src !== S.linkSrc) return null;
@@ -17063,8 +17072,13 @@ async function fetchSetlist(request = ++memberReadSequence) {
   const current = () => request >= acceptedMemberRead && S === state && srcUrl() === u && S.key === key;
   if (!u) { syncErr = "つなぎ先がありません。接続リンクを開き直してください。"; return null; }
   const url = u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
+  // Bound a stalled download, including a response whose body never ends.
+  // Keep the last received copy usable while the new one is unavailable.
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller && setTimeout(() => controller.abort(), 45000);
   try {
-    const r = await fetch(url, { cache: "no-store", credentials:"omit", referrerPolicy:"no-referrer" });
+    const r = await fetch(url, { cache: "no-store", credentials:"omit", referrerPolicy:"no-referrer",
+      ...(controller ? {signal:controller.signal} : {}) });
     if (!current()) return null;
     if (!r.ok) {
       if (r.status === 403 || r.status === 429) syncBackoff = Date.now() + 120000;
@@ -17088,9 +17102,10 @@ async function fetchSetlist(request = ++memberReadSequence) {
     return d;
   } catch (e) {
     if (!current()) return null;
-    syncErr = "通信できませんでした。電波とネットワークの制限を確認してください。";
+    syncErr = controller?.signal.aborted ? "読み込みに時間がかかっています。もう一度お試しください。"
+      : "通信できませんでした。電波とネットワークの制限を確認してください。";
     return null;
-  }
+  } finally { if (controller) clearTimeout(timer); }
 }
 
 // 受け取り専用の端末で、つなぎ先が変わった時に前のグループを消す
@@ -17210,7 +17225,9 @@ function applySetlist(d) {
   else if (focus) S.showId = focus;
   normalizeMemberPerformanceSelection();
   // メンバー別の確認中は、公演と開いている人を更新後も保持する。
-  U.view = catalog ? catalog.view : summaryContext ? summaryContext.view === "absent" && memberCanReviewAssignments(S.showId) ? "absent" : "summary" : "live";
+  const readerStart = initialSource && typeof memberReaderActive === 'function' && memberReaderActive();
+  U.view = readerStart ? "summary" : catalog ? catalog.view : summaryContext ? summaryContext.view === "absent" && memberCanReviewAssignments(S.showId) ? "absent" : "summary" : "live";
+  if (readerStart) U.mode = "member";
   if (summaryContext) U.sumOpen = (S.members.find(m => m.name === summaryContext.memberName) || {}).id || "";
   else U.sumOpen = "";
   U.menu = null;
@@ -17286,8 +17303,17 @@ async function syncSetlist(manual) {
   if (!recordingInboxRelease) return false;
   try {
   if (!VIEW()) return;
-  const state = S, source = srcUrl(), key = S.key, request = ++memberReadSequence;
-  const d = await fetchSetlist(request);
+  const state = S, source = srcUrl(), key = S.key;
+  // Initial load, pageshow, visibilitychange and the poll can overlap on a
+  // slow phone. Only one download should decode a given member feed at once.
+  const automatic = !manual && (reader || (typeof memberReaderActive === 'function' && S.viewer));
+  if (automatic && activeMemberRead?.state === state && activeMemberRead.source === source && activeMemberRead.key === key) return false;
+  const request = ++memberReadSequence;
+  const flight = automatic ? {state,source,key} : null;
+  if (flight) activeMemberRead = flight;
+  let d;
+  try { d = await fetchSetlist(request); }
+  finally { if (flight && activeMemberRead === flight) activeMemberRead = null; }
   if (request < acceptedMemberRead || S !== state || srcUrl() !== source || S.key !== key) return false;
   const transition = memberLinkTransition && memberLinkTransition.src === source;
   if (transition && (!d || typeof d === "string" || !d.songs?.length)) {
@@ -17325,7 +17351,6 @@ async function syncSetlist(manual) {
   }
   if (!S.songs.length) {
     applySetlist(d);
-    if (reader && transition) { U.view = "summary"; U.mode = "member"; render(true); }
     return;
   }
   // 別グループの配信につながっていたら、混ざらないよう丸ごと入れ替える

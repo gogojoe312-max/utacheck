@@ -59,6 +59,37 @@
     return fields;
   }
 
+  // A large received library can exceed WebKit's localStorage quota even
+  // after identical songs are shared. Store repeated row field names once
+  // in the member cache only. Preserve field order, optional fields and IDs.
+  function encodeCache(src,name,data) {
+    if (!Array.isArray(data.songLib) || (data.songs.length < 250 && (data.pubNotes || []).length < 1000))
+      return JSON.stringify({src,name,data});
+    const columns = [], ids = new Map();
+    function row(item) {
+      if (!object(item)) throw new TypeError('member row');
+      const keys = Object.keys(item).filter(k => item[k] !== undefined);
+      const signature = JSON.stringify(keys);
+      if (!ids.has(signature)) { ids.set(signature,columns.length); columns.push(keys); }
+      return [ids.get(signature), ...keys.map(k => item[k])];
+    }
+    const {songLib,pubNotes,...rest} = data;
+    const rows = {columns, lyrics:songLib.map(lines => lines.map(row)), notes:(pubNotes || []).map(row)};
+    return JSON.stringify({src,name,data:rest,rows});
+  }
+
+  function restoreRows(data,rows) {
+    const {columns,lyrics,notes} = rows;
+    if (!Array.isArray(columns) || !columns.every(keys => Array.isArray(keys) &&
+        keys.every(key => typeof key === 'string') && new Set(keys).size === keys.length)) return null;
+    function row(values) {
+      const keys = Array.isArray(values) && Number.isInteger(values[0]) && columns[values[0]];
+      if (!keys || keys.length+1 !== values.length) throw new TypeError('member row');
+      return Object.fromEntries(keys.map((key,i) => [key,values[i+1]]));
+    }
+    return {...data,songLib:lyrics.map(lines => lines.map(row)),pubNotes:notes.map(row)};
+  }
+
   function open(link, initialState, storage, codec) {
     const src = source(link?.src), cacheKey = prefix + src;
     // The caller supplies a fresh S0. Refuse to bootstrap from a loaded profile.
@@ -75,11 +106,14 @@
         if (previous) {
           const cache = JSON.parse(previous);
           let data = cache?.src === src ? cache.data : null;
+          if (data && cache.rows) data = restoreRows(data,cache.rows);
           if (data && 'songLib' in data) {
             // An incomplete index must never silently replace missing lyrics with empty lines.
             const valid = codec && Array.isArray(data.songLib) && Array.isArray(data.songs) &&
               data.songs.every(song => Number.isInteger(song?.L) && song.L >= 0 && Array.isArray(data.songLib[song.L]));
-            data = valid ? codec.unpack(data) : null;
+            // data belongs exclusively to this JSON.parse. Reuse the first
+            // copy of each lyric while still cloning it for every repeated song.
+            data = valid ? codec.unpack(data,true) : null;
           }
           const fields = receivedFields(data);
           if (fields) {
@@ -98,7 +132,7 @@
       const data = receivedFields(current);
       if (!data) return false;
       try {
-        const raw = JSON.stringify({src,name:currentGroup.name || '',data:codec ? codec.pack(data) : data});
+        const raw = encodeCache(src,currentGroup.name || '',codec ? codec.pack(data) : data);
         if (raw !== previous) {
           const stored = storage.getItem(cacheKey);
           if (stored && stored !== previous) {

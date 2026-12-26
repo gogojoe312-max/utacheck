@@ -200,7 +200,7 @@ async function readableTitles(page,rec){
    const noteNavigationDeliveryResult=await checkNoteNavigationDelivery(page,width,{screenshot});
    const rehearsalSending=await checkRehearsalSending(page,width,{browser,screenshot});
    const memberLinkSwitchResult=await checkMemberLinkSwitch(page,width,{screenshot});
-   const memberProtectedStartup=await checkMemberProtectedStartup(page,width,{browser});
+   const memberProtectedStartup=await checkMemberProtectedStartup(page,width,{browser,screenshot});
    const memberShowParity=await checkMemberShowParity(page,width,{browser,screenshot});
    const recSegmentResult=await checkRecordingSegmentSections(page,width,{screenshot});
    const recAddedBarsResult=await checkRecordingAddedBars(page,width,{screenshot,promptNext:reply=>{promptReply=reply;}});

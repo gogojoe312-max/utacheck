@@ -103,7 +103,7 @@
       if (!entry) return;
       const previous=rows[rows.length-1];
       const signature=value=>JSON.stringify([value.status,value.before,value.after,value.beforeMain,value.beforeExtra,value.afterMain,value.afterExtra,value.afterLabel || ""]);
-      if (previous && previous.lineIndices.at(-1)===index-1 && signature(previous)===signature(entry)) {
+      if (previous && previous.lineIndices[previous.lineIndices.length - 1]===index-1 && signature(previous)===signature(entry)) {
         previous.lineIndices.push(index);previous.text+=" / "+entry.text;
       } else rows.push(entry);
     });

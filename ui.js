@@ -61,7 +61,7 @@ function polishUI() {
   const order = ['公演','セットリスト','曲','進行','指摘','欠席対応','ライブ中のお知らせ','操作パネル','グループ','配信設定','自動公開','練習ツール','音を確かめる','ピッチを見る','メトロノーム','録音データ','歌割をPDFにする','ほかの端末と揃える','データの保存','歌詞の表示','メンバー画面','保存領域','ゴミ箱'];
   const sections = headings.map(heading => ({name:heading.textContent,el:heading.parentElement}));
   // フッターを最終セクションから外し、並べ替えた後も最下部へ置く。
-  const last = sections.at(-1)?.el;
+  const last = sections[sections.length - 1]?.el;
   const footer = last ? [...last.children].filter(el => el.tagName === 'DIV' && (el.style.textAlign === 'center' || el.style.height === '40px')) : [];
   footer.forEach(el => sc.append(el));
   sections.sort((a,b) => (order.includes(a.name) ? order.indexOf(a.name) : 99) - (order.includes(b.name) ? order.indexOf(b.name) : 99));

@@ -146,3 +146,25 @@ test('returning to an older tab cannot replace a newer source cache with its pre
   current.state.setlistVer=10;
   assert.equal(current.save(current.state),true,'a server reset may replace a cache observed by this session');
 });
+
+test('large mobile libraries keep every lyric and note under quota, including varied fields, and reject broken rows',()=>{
+  const script=require('node:fs').readFileSync(require.resolve('../app.js'),'utf8');
+  const chunk=script.slice(script.indexOf('function packState('),script.indexOf('\n}',script.indexOf('function unpackState('))+2);
+  const codec=new Function(chunk+';return {pack:packState,unpack:unpackState}')();
+  let stored=null;
+  const storage={getItem:()=>stored,setItem:(k,v)=>{if(v.length>2600000)throw new Error('quota');stored=v;}};
+  const link={src:first}, view=session.open(link,fresh(),storage,codec);
+  const state=view.state;receive(state);
+  state.songs=Array.from({length:674},(_,i)=>({id:'s'+i,groupId:state.groupId,showId:state.shows[0].id,
+    lines:Array.from({length:85},(_,j)=>({t:'合成 '+(i%240)+' '+j,parts:['a'],extra:[],gap:false,label:'a',pitch:null,sec:'',add:false,cut:false,...(j%3?{}:{other:{nested:'🌸'}})}))}));
+  state.pubNotes=Array.from({length:2949},(_,i)=>({id:'n'+i,songId:'s'+(i%674),showId:state.shows[0].id,lineIdx:i%85,memberIds:['a'],
+    tags:[],memberNames:['a'],memo:'確認'+i,ro:true,from:null,to:null,at:null,...(i%2?{hand:[{x:0,y:1}]}:{})}));
+  assert(JSON.stringify(codec.pack(state)).length>2600000);
+  assert(view.save(state));assert(stored.length<2600000);
+  const back=session.open(link,fresh(),storage,codec).state;
+  assert.deepEqual(back.songs,state.songs);assert.deepEqual(back.pubNotes,state.pubNotes);
+  assert.notEqual(back.songs[0].lines[0].parts,back.songs[240].lines[0].parts);
+  assert.equal(session.open({src:other},fresh(),storage,codec).state.songs.length,0);
+  const broken=JSON.parse(stored);broken.rows.notes[0][0]=-1;stored=JSON.stringify(broken);
+  assert.equal(session.open(link,fresh(),storage,codec).state.songs.length,0);
+});

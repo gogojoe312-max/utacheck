@@ -3,7 +3,7 @@ const OperationProgress = (() => {
   const pending = new Map();
   let legacy = "", panel;
   function paint() {
-    const text = legacy || [...pending.values()].at(-1) || "";
+    const text = legacy || (pending.size && [...pending.values()][pending.size - 1]) || "";
     if (!panel && !text) return;
     if (!panel) {
       panel = document.createElement("div"); panel.id = "operation-progress";

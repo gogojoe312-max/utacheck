@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-async function checkMemberProtectedStartup(owner,width,{browser}) {
+async function checkMemberProtectedStartup(owner,width,{browser,screenshot}) {
   const context = await browser.newContext({viewport:{width,height:844},serviceWorkers:'block'});
   const app = new URL(owner.url());
   app.hash = '';
@@ -106,9 +106,10 @@ async function checkMemberProtectedStartup(owner,width,{browser}) {
     assert.equal(await storage.locator('#startup-protection').count(),0);
     assert.deepEqual(await ownerSnapshot(storage),before);
     assert.deepEqual(unexpected,[]);
+    await checkMemberLoading(browser,width,app,source,wire,screenshot);
     await checkMemberWithoutStorage(browser,width,app,source,wire);
     await checkSavedMemberHome(browser,width,app,source,wire);
-    return {memberLinkWorksWithProtectedOwnerStorage:true,memberReceivesChangesWhileOwnerDataProtected:true,
+    return {legacyMemberColdReadAndOfflineReload:true,memberLinkWorksWithProtectedOwnerStorage:true,memberReceivesChangesWhileOwnerDataProtected:true,
       legacyMemberRetriesWithoutStorage:true,invalidMemberLinkStaysReadOnly:true};
   } finally { await context.close(); }
 }
@@ -223,3 +224,74 @@ async function checkSavedMemberHome(browser,width,app,source,wire) {
 }
 
 module.exports={checkMemberProtectedStartup};
+
+// Simulate an embedded browser with pre-15.4 JS and a slow first response.
+// No hits outside the current app and its synthetic member publication.
+async function checkMemberLoading(browser,width,app,source,wire,screenshot){
+  const ctx=await browser.newContext({viewport:{width,height:760},serviceWorkers:'block'});
+  const link=new URL(app);
+  link.hash='g='+Buffer.from(JSON.stringify({src:source})).toString('base64url');
+  const errors=[],unexpected=[];
+  const archive={id:'archive',name:'以前の合成公演',ts:1};
+  const history=Array.from({length:250},()=>({showId:archive.id,libIdx:0}));
+  const packet={...wire,shows:[{...wire.shows[0],ts:2},archive],songs:wire.songs.concat(history)};
+  let releaseCSS,releaseData,reads=0,offline=false;
+  const css=new Promise(ok=>{releaseCSS=ok;}),data=new Promise(ok=>{releaseData=ok;});
+  try{
+    await ctx.addInitScript(()=>{
+      delete Array.prototype.at;
+      const original=window.fetch;
+      window.__reads=0;
+      window.fetch=function(url,...args){
+        if(String(url).startsWith('https://gist.githubusercontent.com/')) window.__reads++;
+        return original.call(window,url,...args);
+      };
+    });
+    await ctx.route('**/*',async route=>{
+      const request=route.request(),url=new URL(request.url());
+      if(request.method()==='GET' && url.origin===app.origin && !url.pathname.endsWith('/setlist.json')){
+        if(url.pathname.endsWith('/ui.css'))await css;
+        return route.continue();
+      }
+      if(request.method()==='GET' && url.origin+url.pathname===source){
+        reads++;
+        if(offline)return route.abort();
+        await data;
+        return route.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':app.origin},body:JSON.stringify(packet)});
+      }
+      unexpected.push(request.method());return route.abort();
+    });
+    const pg=await ctx.newPage();
+    pg.on('pageerror',e=>errors.push(e.message));
+    await pg.goto(link.href,{waitUntil:'commit'});
+    await pg.locator('[data-member-link-loading]').waitFor({timeout:15000});
+    await pg.waitForFunction(()=>window.__reads===1);
+    // Styles were still stalled, yet the reader already had a visible status.
+    releaseCSS();
+    await pg.waitForLoadState('load');
+    await pg.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+      document.dispatchEvent(new Event('visibilitychange'));
+      void syncSetlist(false);
+    });
+    assert.equal(await pg.evaluate(()=>window.__reads),1,'Overlapping refreshes must share a single pending download');
+    releaseData();
+    const note=pg.locator('.member-note').filter({hasText:wire.notes[0].memo});
+    await note.waitFor();
+    assert.equal(reads,1);
+    await pg.locator('#summary-member').selectOption({index:1});
+    await note.waitFor();
+    if(screenshot)await screenshot(pg,width,'member-legacy-slow-link');
+    await note.click();
+    await pg.locator('[data-lyric-line="0"]').first().waitFor();
+    assert.equal(await pg.evaluate(()=>VIEW() && !S.recMode && song().title),'選んだ合成曲');
+    await pg.locator('[data-act="summary-back"]').click();
+    await pg.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('utacheck.member-cache:')));
+    offline=true;
+    await pg.reload();
+    await note.waitFor();
+    assert.equal(await pg.locator('#startup-protection,[data-act="addshow"]').count(),0);
+    assert.equal(await pg.evaluate(()=>VIEW() && S.songs.length),packet.songs.length);
+    assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+  }finally{releaseCSS();releaseData();await ctx.close();}
+}
