@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.129";
+const APP_VER = "16.41.58.130";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -16066,6 +16066,7 @@ function queuePublication(work) {
   return result;
 }
 async function doPush(silent) {
+  if(silent===true && typeof PrivatePreparationUI!=='undefined'&&PrivatePreparationUI.isApplying?.()){schedulePush();return false;}
   if(silent===true && typeof ownerLightMode==='function' && ownerLightMode())return false;
   if(typeof startupCanCommunicate==='function'&&!startupCanCommunicate()
     &&!(typeof RecoveryDelivery!=='undefined'&&RecoveryDelivery.hasResumed()))return false;
@@ -16171,6 +16172,7 @@ function hasPending() {
 
 // アプリを開いている間、自動でやりとりする
 setInterval(() => {
+  if (typeof PrivatePreparationUI!=='undefined' && PrivatePreparationUI.isApplying?.()) return;
   if (typeof ownerLightMode==='function' && ownerLightMode()) return;
   if (document.hidden || preview || (typeof previewLoading!=='undefined' && previewLoading)) return;
   if (!recordingInboxCanWrite() && !(typeof memberReaderActive === 'function' && memberReaderActive())) return;

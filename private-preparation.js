@@ -136,7 +136,7 @@
   });
   if(!routed)return state;
   return {...state,songs,shows:state.shows.map(x=>x===sw?{...sw,deliveryMode:'song'}:x),
-   privatePreparations:{...state.privatePreparations,[operation.id]:{...receipt,concertRouting:true}}};
+   privatePreparations:{...state.privatePreparations,[operation.id]:{...receipt,showId:sw.id,concertRouting:true}}};
  }
  // A validated v2 packet plus its original receipt identifies the old importer flag.
  // Native show-level opt-outs use numeric 1. Song-level opt-outs stay on the songs.
@@ -555,7 +555,7 @@
   if(!result?.state||result.state===current&&!['recording-schedule','original-excel'].includes(operation.type))fail('INVALID_OPERATION');
   const counts=operation.type==='original-excel'?{linked:result.linked,stored:result.stored,unmatched:result.unmatched,...(result.targetSha256?{targetSha256:result.targetSha256}:{})}:{};
   const updatedReceipt=receipt?(operation.type==='original-excel'&&result.targetSha256&&result.targetSha256!==receipt.targetSha256?{...receipt,...counts}:receipt):{sha256:operation.sha256,type:operation.type,at:now,...counts,
-    ...(operation.type==='live-addition'&&operation.packet.version===1?{showId:operation.packet.show.id}:{})};
+    ...(operation.type==='live-addition'&&(operation.packet.version===1||operation.packet.target?.groupName==='ハロコン')?{showId:operation.packet.show.id}:{})};
   const state={...result.state,privatePreparations:{...ledger,[operation.id]:updatedReceipt}};
   return {...result,status:'applied',state:operation.packet?.target?.groupName==='ハロコン'?repairLiveShowDelivery(state,operation,adapters):state};
  }
