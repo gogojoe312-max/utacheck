@@ -662,10 +662,33 @@
   }
   recoveryValidateCloudState(added);
  }
- async function applyOne(operation,token,sourceSha,localSource,operations=[],preparedLiveSongs){
+ // Reconfirm the authenticated file before taking the editor lock. The
+ // first read validated every packet. An unchanged blob needs no second
+ // download or full editor comparison on each chunk of a large response.
+ async function recheckConcertBatch(batch,token,sourceSha){
+  const available=()=>startupPhase==='ready'&&!document.hidden&&recordingInboxCanWrite()&&sourceToken()===token;
+  const fresh=await readSource({...config,token,isActive:available,isCurrent:sha=>available()&&sha===sourceSha});
+  if(!available()||fresh.code==='INACTIVE'||fresh.code==='ABORTED')throw failure('DEFERRED');
+  if(fresh.status!=='ready'&&fresh.status!=='unchanged'){
+   const error=failure('PREPARATION_SOURCE_RECHECK_FAILED');
+   error.sourceCode=fresh.code||'FETCH_FAILED';error.sourceStage=fresh.stage;throw error;
+  }
+  if(!sourceSha||fresh.sourceSha!==sourceSha)throw failure('PREPARATION_SOURCE_CHANGED');
+  if(fresh.status==='ready'){
+   const checked=await PrivatePreparation.validate(fresh.manifest,config.owner);
+   if(!batch.every(op=>checked.operations.some(item=>item.id===op.id&&item.type===op.type&&item.sha256===op.sha256)))throw failure('PREPARATION_SOURCE_CHANGED');
+  }
+  if(!ready()||!available())throw failure('DEFERRED');
+ }
+ async function applyOne(operation,token,sourceSha,localSource,operations=[],preparedLiveSongs,concertBatch){
   if(!ready()||sourceToken()!==token)throw failure('DEFERRED');
   const receipt=S.privatePreparations?.[operation.id];
   if(receipt){if(receipt.sha256!==operation.sha256||receipt.type!==operation.type)throw failure('OPERATION_ID_REUSED');if(!needsLiveDeliveryRepair(operation))return false;}
+  if(concertBatch){
+   if(localSource||receipt||concertBatch[0]!==operation||!concertBatch.every(op=>operations.includes(op)&&concertLive(op)&&!S.privatePreparations?.[op.id]))throw failure('INVALID_OPERATION');
+   await recheckConcertBatch(concertBatch,token,sourceSha);
+   if(concertBatch.some(op=>S.privatePreparations?.[op.id]))throw failure('DEFERRED');
+  }
   const gate=recordingInboxIntegration?.gate,releaseGate=gate?.acquire();if(!releaseGate)throw failure('DEFERRED');
   let release,committed=false;applying=true;const app=document.getElementById('app');if(app)app.inert=true;
   try{
@@ -678,7 +701,7 @@
    const original=JSON.stringify(S),revision=stateRevision,view=JSON.stringify(U);
    const selectedSongId=!S.recMode && typeof song==='function' ? song()?.id : null;
    const active=()=>startupPhase==='ready'&&recordingInboxCanWrite()&&recordingInboxOwner?.canWrite&&!document.hidden&&sourceToken()===token&&stateRevision===revision&&JSON.stringify(S)===original&&JSON.stringify(U)===view&&!REC&&!recordingStartPending&&!recordingFinalizePending&&!pitchStartPending&&!saving&&!syncing&&!manualSync&&!backupInFlight&&!publishInFlight&&!U.busy&&!U.importing&&!U.sheet&&!U.menu&&!U.showRecovery;
-   const edits=localSource?.live?localSource.pending:[operation];
+   const edits=concertBatch||(localSource?.live?localSource.pending:[operation]);
    const personal=edits.length>0&&edits.every(privateLive);
    if(localSource?.live&&!personal)throw failure('INVALID_OPERATION');
    let next=S;
@@ -695,7 +718,7 @@
      if(!matched||JSON.stringify(matched)!==JSON.stringify(edit))throw failure('PREPARATION_SOURCE_CHANGED');
     }
     if(!active())throw failure('DEFERRED');
-   }else if(['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2){
+   }else if(!concertBatch&&(['material-update','recording-song','recording-update'].includes(operation.type)||operation.type==='live-addition'&&operation.packet.version===2)){
     const fresh=await readSource({...config,token,isActive:active});
     if(fresh.status!=='ready'){
      const code=fresh.code||'FETCH_FAILED';
@@ -715,7 +738,7 @@
     if(!active())throw failure('DEFERRED');
    }
    const nextRaw=JSON.stringify(packState(next));
-   if(personal)validateLiveAppend(S,next,JSON.parse(nextRaw));
+   if(personal||concertBatch)validateLiveAppend(S,next,JSON.parse(nextRaw));
    else recoveryValidateCloudState(JSON.parse(nextRaw));
    const stored=await RecoveryDeliveryStore.commit({database:()=>DB,hash:backupDigest,isActive:active,readLegacy:()=>localStorage.getItem(KEY),expectedLegacyRaw:legacy,
     expectedSlotsRaw:JSON.stringify(slots),expectedHoldRaw:JSON.stringify(hold),allowMissingHold:true,originalStateRaw:original,nextStateRaw:nextRaw,remoteCopies:[],localPreparationEdit:true,localPrivateLiveEdit:personal,localRecordingEdit:operation.type==='recording-addition'||operation.type==='recording-update'});
@@ -977,21 +1000,38 @@
    const activeSlots=(S.plan?.slots||[]).filter(x=>x.a0!=null&&x.a1==null),activePlan=activeSlots.length>0;
    // Commit owner-only additions before spending time checking unrelated originals.
    // Use the normal writer gate and durable transaction, including on resumed reads.
-   const standalone=privateLive;
+   const standalone=op=>privateLive(op)||concertLive(op);
    const requested=typeof ownerLinkedShowId==='function'?ownerLinkedShowId():'';
    const fast=manifest.operations.filter(op=>standalone(op)&&!S.privatePreparations?.[op.id]);
    const early=new Set();
-   if(fast.length&&!S.recMode){
+   if(fast.length&&(!S.recMode||fast.some(concertLive))){
     fast.sort((a,b)=>Number(b.packet.show.id===requested)-Number(a.packet.show.id===requested));
     await establishOwner();
-    for(const op of fast){
-     currentOperation=op;
-     try{PrivatePreparation.apply(S,op,operationAdapters(manifest.operations))}
-     catch(e){if(e.preparationCode==='OPERATION_ID_REUSED')throw e;continue}
-     if(await applyOne(op,token,source.sourceSha,null,manifest.operations)){
-      early.add(op.id);addedLiveShows.push(op.packet.show.id);
-      if(requested===op.packet.show.id&&ownerLinkedShowId()===requested&&ready()&&openOwnerLiveShow(requested)){
-       clearOwnerShowLink();keepCurrentShow();render(true);await saveNow();
+    // Stage independent routes against the same editor. Invalid or edited
+    // operations go to the ordinary conflict path without blocking a sibling.
+    const batch=[];
+    let staged=S;
+    for(const op of fast.filter(concertLive)){
+     try{staged=PrivatePreparation.apply(staged,op,operationAdapters(manifest.operations)).state;batch.push(op);}
+     catch(e){if(e.preparationCode==='OPERATION_ID_REUSED')throw e;}
+    }
+    staged=null;
+    const bundles=batch.length?[batch]:[];
+    if(!S.recMode)for(const op of fast.filter(privateLive))bundles.push([op]);
+    for(const bundle of bundles){
+     const op=bundle[0];currentOperation=op;
+     if(bundle!==batch){
+      try{PrivatePreparation.apply(S,op,operationAdapters(manifest.operations))}
+      catch(e){if(e.preparationCode==='OPERATION_ID_REUSED')throw e;continue}
+     }
+     if(await applyOne(op,token,source.sourceSha,null,manifest.operations,undefined,bundle===batch?batch:null)){
+      for(const edit of bundle){
+       const showId=edit.packet.show.id;
+       early.add(edit.id);addedLiveShows.push(showId);
+       if(bundle===batch&&typeof showHasPublishedSongOverride==='function'&&showHasPublishedSongOverride(S.shows.find(sw=>sw.id===showId)))changedLiveDelivery=true;
+       if(requested===showId&&ownerLinkedShowId()===requested&&ready()&&openOwnerLiveShow(requested)){
+        clearOwnerShowLink();keepCurrentShow();render(true);await saveNow();
+       }
       }
      }
     }
