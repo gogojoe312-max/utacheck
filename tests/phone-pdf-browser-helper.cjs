@@ -39,6 +39,23 @@ async function checkPhonePDF(page,width,{screenshot}={}) {
         focus:'',markOnly:false,draw:false,printIncludePrevious:true,pdfLayout:undefined});
       renderPointers.clear();scrollingUntil=0;pendingRender=false;
       save();await saveNow();render(true);
+      const other={...structuredClone(prior),id:'outside',showId:'elsewhere',title:'M09 合成の長い曲'};
+      const old={...structuredClone(prior),id:'local',showId:'near'};
+      const target={...structuredClone(current),title:'M03 合成の長い曲',from:null};
+      const original=S;
+      try {
+        S={...S,shows:[...S.shows,{id:'near',folder:'same'},{id:'elsewhere',folder:'other'}],
+          songs:[old,other,target],notes:[]};
+        S.shows[0]={...S.shows[0],folder:'same'};
+        const when=Date.UTC(2026,11,24);
+        S.notes=[{...note(old,0,'older'),showId:old.showId,ts:when-10000},
+          {...note(other,0,'latest'),showId:other.showId,ts:when},
+          {...note(other,1,'different singer'),showId:other.showId,ts:when+1}];
+        target.lines[1].parts=target.lines[0].parts;
+        target.lines.unshift({t:'追加行',parts:[]});
+        const hits=lastFeedback(target);
+        if(hits.length!==1||hits[0].memo!=='latest'||hits[0].lineIdx!==1||hits[0].previousDate!=='12/24')throw Error('Cross-folder feedback selection failed');
+      } finally {S=original;}
       return lyrics;
     });
 

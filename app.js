@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.133";
+const APP_VER = "16.41.58.134";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2900,13 +2900,81 @@ const covers = (n, i) => i >= n.lineIdx && i <= (n.lineEnd != null ? n.lineEnd :
 // 同じ曲の同じ行に、過去の公演でも指摘があったか
 // 前回の指摘。1つ前（同じ公演で複製した元、なければ前の公演の同じ曲）だけを見る。
 // それより前まで遡ると、公演を重ねるたびに同じ指摘が何回も積み上がってしまう。
-function pastHits(songId, lineIdx) {
-  const me = S.songs.find((x) => x.id === songId);
-  if (!me) return { count: 0, notes: [] };
-  const prev = prevSongOf(me);
-  if (!prev || prev.id === me.id) return { count: 0, notes: [] };
-  const ns = NOTES().filter((n) => n.songId === prev.id && n.lineIdx === lineIdx && !n.tags.includes("good"));
-  return { count: ns.length ? 1 : 0, notes: ns };
+// Read-only projection. n.at is an audio offset, not a check date.
+function lastFeedback(so, notes = NOTES()) {
+  if (!so || S.recMode) return [];
+  const title = x => String(x.title || '').normalize('NFKC').toLowerCase().trim()
+    .replace(/^(?:共通\s*)?(?:m|en)\s*\d+(?:\s*\([xy]\))?[\s.、:・-]*/,'').replace(/\s+/g,'');
+  const stamp = n => Number.isFinite(+n.ts) && +n.ts > 0 ? +n.ts : 0;
+  const bySong = new Map();
+  let cutoff = Infinity;
+  for (const n of notes) {
+    if (n.songId === so.id) {
+      if (stamp(n)) cutoff = Math.min(cutoff,stamp(n));
+      continue;
+    }
+    if (n.tags?.includes('good')) continue;
+    if (!bySong.has(n.songId)) bySong.set(n.songId,[]);
+    bySong.get(n.songId).push(n);
+  }
+  const shows = new Map(S.shows.map(sw=>[sw.id,sw]));
+  const key = title(so);
+  let best,rank = -1;
+  for (const x of S.songs) {
+    const rows = bySong.get(x.id);
+    if (!rows || x.groupId !== so.groupId || !x.lines?.length) continue;
+    const direct = so.from === x.id;
+    if (!direct && (!key || title(x)!==key)) continue;
+    if (x.showId===so.showId && !direct && Number(x.take||1)>Number(so.take||1)) continue;
+    if (x.from===so.id) continue;
+    const valid = rows.filter(n=>!n.showId || n.showId===x.showId);
+    if (!valid.length) continue;
+    const ts = valid.reduce((a,n)=>Math.max(a,stamp(n)),0);
+    const order = ts || Number(shows.get(x.showId)?.ts || 0);
+    if (order && order>=cutoff && !direct) continue;
+    if (!ts && !direct && !order) continue;
+    if (!ts && !direct && order>=Number(shows.get(so.showId)?.ts||0)) continue;
+    if (order<rank || (order===rank && !direct)) continue;
+    best = {x,valid}; rank = order;
+  }
+  if (!best) return [];
+  const {x,valid} = best;
+  const index = lines => {
+    const map=new Map();
+    lines.forEach((l,i)=>{if(l.t && !l.gap) {
+      if(!map.has(l.t)) map.set(l.t,[]);
+      map.get(l.t).push(i);
+    }});
+    return map;
+  };
+  const before=index(x.lines), now=index(so.lines);
+  const singers=(song,i)=>{
+    const ids=partsOf(song,i);
+    const l=song.lines[i];
+    return JSON.stringify([ids.length ? [...ids].sort() : l.label || l.labelRaw || l.raw || '',l.extraRaw || '']);
+  };
+  const target=i=>{
+    const line=x.lines[i];
+    if(!line || line.cut || !line.t) return -1;
+    const a=before.get(line.t), b=now.get(line.t);
+    if(!a || a.length!==b?.length) return -1;
+    const j=b[a.indexOf(i)];
+    if(so.lines[j]?.cut || singers(x,i)!==singers(so,j)) return -1;
+    return j;
+  };
+  return valid.flatMap(n=>{
+    const j=target(n.lineIdx), end=n.lineEnd ?? n.lineIdx;
+    if(j<0 || !Number.isInteger(end) || end>=x.lines.length || end<n.lineIdx) return [];
+    for(let i=n.lineIdx+1;i<=end;i++) if(target(i)!==j+i-n.lineIdx) return [];
+    const d=stamp(n)>100000000000 ? new Date(stamp(n)+32400000) : null;
+    const date=d && Number.isFinite(+d) ? (d.getUTCMonth()+1)+'/'+d.getUTCDate() : '';
+    return [{...n,tags:n.tags||[],lineIdx:j,lineEnd:n.lineEnd==null?null:j+end-n.lineIdx,previousDate:date}];
+  });
+}
+
+function pastHits(songId,lineIdx) {
+  const ns=lastFeedback(S.songs.find(x=>x.id===songId)).filter(n=>n.lineIdx===lineIdx);
+  return {count:ns.length?1:0,notes:ns};
 }
 const memoKey = (songId) => S.showId + "|" + songId;
 const songMemo = (songId, showId = S.showId) => (S.memos || {})[showId + "|" + songId] || "";
@@ -7405,10 +7473,8 @@ function viewLive() {
     const numberedRows = S.recMode ? recordingBarRows(s) : [];
     const preserveInkLayout = S.recMode && recordingLegacyLyricInk(s);
     const ns0 = allNotes.filter((n) => n.songId === s.id && n.showId === S.showId && inTake(n));
-    const previous = S.recMode ? null : prevSongOf(s);
     const pastByLine = new Map();
-    if (previous && previous.id !== s.id) allNotes.forEach(n => {
-      if (n.songId !== previous.id || n.tags.includes("good")) return;
+    lastFeedback(s,allNotes).forEach(n => {
       if (!pastByLine.has(n.lineIdx)) pastByLine.set(n.lineIdx, []);
       pastByLine.get(n.lineIdx).push(n);
     });
@@ -7472,7 +7538,7 @@ function viewLive() {
       const past = pastByLine.get(i);
       if (past && past.length) {
         const t = [...new Set(past.flatMap((n) => n.tags))].map(tagName).slice(0, 2).join("/");
-        cells += `<b class="mk pastmk">前回 ${h(t)}</b>`;
+        cells += `<b class="mk pastmk">前回 ${h([past[0].previousDate,t,...new Set(past.map(n=>n.memo).filter(Boolean))].filter(Boolean).join("　"))}</b>`;
       }
       const pills = ns.filter((n) => n.lineIdx === i && (n.hand || n.memo || (n.at != null && hasRec(s)))).map((n) => `
         <span class="note-pill-wrap">
@@ -7605,6 +7671,7 @@ function viewLive() {
 
 /* ---- 全体表示（1曲まるごと見渡す）---- */
 function viewOverview(s) {
+  const priorLines=new Set(lastFeedback(s).map(n=>n.lineIdx));
   const ns0 = NOTES().filter((n) => n.songId === s.id && n.showId === S.showId && inTake(n));
   const gp = groupPos(s.lines);
   const rows = s.lines.map((l, i) => {
@@ -7631,7 +7698,7 @@ function viewOverview(s) {
         ? `<button class="mk ovm" data-act="playnote" data-id="${n.id}" style="background:${c}">${body2}</button>`
         : `<b class="mk ovm" style="background:${c}">${body2}</b>`;
     }).join("");
-    const past = pastHits(s.id, i);
+    const past = {count:priorLines.has(i)};
     const pb = past.count ? `<b class="mk ovm pastmk">前回</b>` : "";
     const ost = lineStatus(s, i);
     const oc = ost === "need" ? "var(--bad)" : ost === "changed" ? "#F0B23C" : "";
@@ -11719,11 +11786,10 @@ function phoneFeedback(note, previous) {
   const body = [(note.tags || []).map(tagName).join("・"), note.pitch && pitchLabel(note.pitch), note.memo]
     .filter(Boolean).join("　");
   return '<div class="phone-note" style="background:' + noteColor({...note,tags:note.tags || []}) + '">' + h(body || '指摘') +
-    (previous ? ' <span class="phone-previous">前回</span>' : '') + '</div>';
+    (previous ? ' <span class="phone-previous">前回' + (note.previousDate ? " " + h(note.previousDate) : "") + '</span>' : '') + '</div>';
 }
 
-function phoneLiveSheet(so, notes, previous, allNotes, memo) {
-  const earlier = previous ? allNotes.filter(n => n.songId === previous.id && !(n.tags || []).includes("good")) : [];
+function phoneLiveSheet(so, notes, earlier, memo) {
   const blocks = sectionBlocks(so).map(b =>
     h(b) + '　' + h((assignmentIsAll(so,"blocks",b) ? "全" : names(blockParts(so,b))) || "—"));
   let body = blocks.length ? '<div class="phone-blocks">' + blocks.join("<br>") + '</div>' : "";
@@ -11739,10 +11805,9 @@ function phoneLiveSheet(so, notes, previous, allNotes, memo) {
     const start = gap || !!who && who !== last || !!status;
     const current = notes.filter(n => covers(n,i));
     const past = earlier.filter(n => n.lineIdx === i);
-    const sameText = previous?.lines?.[i]?.t === line.t;
     const feedback = current.filter(n => n.lineIdx === i).map(n => phoneFeedback(n,false)).join("") +
-      (sameText ? past.map(n => phoneFeedback(n,true)).join("") : past.length ? '<span class="phone-previous">前回</span>' : '');
-    const phrase = phonePhrase(line,sameText ? current.concat(past) : current,inline ? Array.from(inline[0]).length : 0);
+      past.map(n => phoneFeedback(n,true)).join("");
+    const phrase = phonePhrase(line,current.concat(past),inline ? Array.from(inline[0]).length : 0);
     body += phoneRow(start ? who : "", phrase, feedback, start, status);
     last = who || (gap ? "" : last);
     gap = false;
@@ -11918,14 +11983,9 @@ function viewPrint(phone = false, tabs = "") {
   const allNotes = NOTES();
   const body = picked.map((so) => {
     const ns0 = allNotes.filter((n) => n.songId === so.id && n.showId === S.showId);
-    const previous = includePrevious ? prevSongOf(so) : null;
-    if (phone) return phoneLiveSheet(so, ns0, previous, allNotes, songMemo(so.id));
-    const previousLines = new Set();
-    if (previous && previous.id !== so.id) {
-      for (const note of allNotes) {
-        if (note.songId === previous.id && !note.tags.includes("good")) previousLines.add(note.lineIdx);
-      }
-    }
+    const history = includePrevious ? lastFeedback(so,allNotes) : [];
+    if (phone) return phoneLiveSheet(so, ns0, history, songMemo(so.id));
+    const previousLines = new Set(history.map(n=>n.lineIdx));
     const mm = songMemo(so.id);
 
     // 1行ぶんの歌詞を、指摘の印つきで組み立てる
@@ -15432,7 +15492,7 @@ function publicationData(gid, previous, isolatedLibraries = false, routedSongIds
         return arr;
       })(),
       notes: S.notes.filter((n) => idx.has(n.songId) && songs[idx.get(n.songId)].showId === n.showId).map((n) => ({
-        songIdx: idx.get(n.songId), lineIdx: n.lineIdx,
+        songIdx: idx.get(n.songId), lineIdx: n.lineIdx, ...(n.ts ? {ts:n.ts} : {}),
         memberNames: n.memberIds.map((mid) => (member(mid) || {}).name).filter(Boolean),
         tags: n.tags, memo: n.memo, ...(n.hand ? {hand:JSON.parse(JSON.stringify(n.hand))} : {}), pitch: n.pitch || null, lineEnd: n.lineEnd || null,
         from: n.from, to: n.to, showId: n.showId, at: n.at != null ? n.at : null,
