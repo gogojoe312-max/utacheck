@@ -47,7 +47,7 @@ function previewFixture() {
     U:{view:'print',printPick:songs.map(song=>song.id)},
     S:{songs,notes,showId:'current',shows:[],groups:[]},
     SONGS:()=>songs,NOTES:()=>notes,VIEW:()=>false,XLOOK:{},
-    prevSongOf:song=>({id:song.from}),songMemo:id=>'Summary '+id,songName:s=>s.title,
+    lastFeedback:(song,all)=>all.filter(n=>n.songId===song.from&&!n.tags.includes('good')),songMemo:id=>'Summary '+id,songName:s=>s.title,
     showName:()=>'Rehearsal',prLook:()=>'plain',covers:(n,i)=>n.lineIdx===i,
     blocksOf:()=>[],subOf:()=>null,lineStatus:()=>'',lyricBreakOffsets:()=>[],h:String,
     pastHits:()=>({count:1})
