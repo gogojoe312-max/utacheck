@@ -29,6 +29,7 @@ async function checkPhonePDF(page,width,{screenshot}={}) {
       const prior={...buildSong({title:'合成の長い曲',lines:lines.map(([name,t],i)=>[name,t,'A'+(i+1),'B'+(i+1)]),
         displayCuts:[{lineIdx:8,hidden:true,sourceCut:false}]}),id:'pdf-before',groupId,showId,take:1};
       const current={...structuredClone(prior),id:'pdf-now',from:prior.id,take:2};
+      current.blocks={A:current.lines[0].parts,B:current.lines[1].parts,'仮名':current.lines[0].parts};
       S.songs=[prior,current];
       const note=(so,lineIdx,memo)=>({id:'pdf-note-'+lineIdx,songId:so.id,showId,lineIdx,
         memberIds:so.lines[lineIdx].parts,tags:['pitch'],memo,at:lineIdx+1});
@@ -64,6 +65,10 @@ async function checkPhonePDF(page,width,{screenshot}={}) {
           size:rows.length?parseFloat(getComputedStyle(rows[0]).fontSize)*box.width/sheet.offsetWidth:0};
       });
       assert.deepEqual(view.lyrics,expected);
+      assert.doesNotMatch(view.text,/仮名/);
+      assert.match(view.text,/A\s+甲.*B\s+乙/s);
+      assert.equal(await phone.locator('.phone-note').first().evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 107, 74)');
+      assert.equal(await phone.locator('.phone-lyric u').first().evaluate(el=>getComputedStyle(el).borderBottomColor),'rgb(255, 107, 74)');
       assert.deepEqual(view.who.slice(0,2),['甲','乙']);
       assert.equal(view.marked,'合成','Underline follows Unicode characters, not UTF-16 units');
       assert.match(view.notes.join(' '),/旧テイク.*今回の指摘.*最後の指摘/s);

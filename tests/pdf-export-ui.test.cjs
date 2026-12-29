@@ -52,7 +52,7 @@ function previewFixture() {
     blocksOf:()=>[],subOf:()=>null,lineStatus:()=>'',lyricBreakOffsets:()=>[],h:String,
     pastHits:()=>({count:1})
   });
-  vm.runInContext(fn('viewPrint'),c);
+  vm.runInContext(fn('sectionBlocks')+fn('viewPrint'),c);
   return c;
 }
 test('LIVE print preview toggles only earlier feedback for all picked songs, including cells with current notes',()=>{
