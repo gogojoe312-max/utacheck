@@ -524,7 +524,7 @@ select.field{appearance:auto}textarea.field{resize:vertical}
 .phone-lyric,.phone-note,.phone-summary{white-space:pre-wrap}
 .phone-lyric{font-weight:400}
 .phone-lyric u{text-decoration:none;border-bottom:2px solid #ce3423}
-.phone-note{font-size:14px;line-height:1.5;font-weight:600;margin:4px 0 2px;padding:3px 8px;background:#ffede8;color:#a32116;border-left:3px solid #c73220}
+.phone-note{font-size:14px;line-height:1.5;font-weight:600;margin:4px 0 2px;padding:3px 8px;color:#0a0a0a;border-radius:4px}
 .phone-previous{display:inline-block;white-space:nowrap;vertical-align:baseline;border:1px solid #8993a1;color:#424c5d;font-size:12px;font-weight:500;line-height:1.4;padding:0 4px;border-radius:4px;background:#fff}
 .phone-blocks,.phone-summary{font-size:14px;padding:7px 0;color:#414f67}
 .phone-summary{margin-top:10px;border-top:1px solid #9cabbf}

@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.131";
+const APP_VER = "16.41.58.132";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2640,16 +2640,11 @@ function staleBy(so) {
   return newest > mine ? newest : 0;
 }
 // A / B などのブロックの中身を、歌詞の上に細く出す
+function sectionBlocks(so) {
+  return blocksOf(so).filter(b => /^(?:[A-Z]|[1-9]\d?)(?:班|組|チーム|グループ)?$/i.test(b.normalize('NFKC').trim()));
+}
 function blockBar(so) {
-  // A surname -> same surname (artist) is an import alias, not a vocal
-  // section. Retain real blocks, changes and absence controls.
-  const bs = blocksOf(so).filter(b => {
-    const ids=so.blocks[b];
-    if(ids?.length!==1 || !/^[一-龯々ぁ-んァ-ヴ﨑]+$/.test(b) || blockStatus(so,b))return true;
-    const display=String(member(ids[0])?.name||'').normalize('NFKC').replace(/\s/g,'');
-    const key=b.normalize('NFKC');
-    return !(display===key || display.startsWith(key+'(')&&display.endsWith(')'));
-  });
+  const bs = sectionBlocks(so);
   if (!bs.length) return "";
   return `<div class="blk">${bs.map((b) => {
     const st = blockStatus(so, b);
@@ -11705,10 +11700,15 @@ function phoneRow(name, text, notes, start, status = "") {
 function phonePhrase(line, notes, skip) {
   const breaks = new Set(lyricBreakOffsets(line));
   const chars = Array.from(line.t || "");
-  let mark = false, out = "";
+  let mark = "", out = "";
   for (let i = skip; i < chars.length; i++) {
-    const active = notes.some(n => n.from == null || (n.from <= i && i <= n.to));
-    if (mark !== active) { out += active ? '<u>' : '</u>'; mark = active; }
+    const hit = notes.find(n => n.from == null || (n.from <= i && i <= n.to));
+    const active = hit ? noteColor({...hit,tags:hit.tags || []}) : "";
+    if (mark !== active) {
+      if (mark) out += '</u>';
+      if (active) out += '<u style="border-bottom-color:' + active + '">';
+      mark = active;
+    }
     if (i !== skip && breaks.has(i)) out += '<br>';
     out += h(chars[i]);
   }
@@ -11718,13 +11718,13 @@ function phonePhrase(line, notes, skip) {
 function phoneFeedback(note, previous) {
   const body = [(note.tags || []).map(tagName).join("・"), note.pitch && pitchLabel(note.pitch), note.memo]
     .filter(Boolean).join("　");
-  return '<div class="phone-note">' + h(body || '指摘') +
+  return '<div class="phone-note" style="background:' + noteColor({...note,tags:note.tags || []}) + '">' + h(body || '指摘') +
     (previous ? ' <span class="phone-previous">前回</span>' : '') + '</div>';
 }
 
 function phoneLiveSheet(so, notes, previous, allNotes, memo) {
   const earlier = previous ? allNotes.filter(n => n.songId === previous.id && !(n.tags || []).includes("good")) : [];
-  const blocks = blocksOf(so).map(b =>
+  const blocks = sectionBlocks(so).map(b =>
     h(b) + '　' + h((assignmentIsAll(so,"blocks",b) ? "全" : names(blockParts(so,b))) || "—"));
   let body = blocks.length ? '<div class="phone-blocks">' + blocks.join("<br>") + '</div>' : "";
   let last = "", gap = true;
@@ -12099,7 +12099,7 @@ function viewPrint(phone = false, tabs = "") {
 
     return `<section class="prs"><div class="prbox"><div class="prin">
       <h3>${h(songName(so))}<span class="prc">　${h((S.groups.find((x) => x.id === (VIEW() ? so.groupId : showDeliveryGroupId(S.shows.find(sw=>sw.id===so.showId)) || songDeliveryGroupId(so))) || {}).name || "")}　${h(showName())}　${ns0.length}件</span></h3>
-      ${blocksOf(so).length && !(hasGrid && (so.blockRows || []).length) ? `<div class="prb">${blocksOf(so).map((b) => `<span><b>${h(b)}</b> ${h((assignmentIsAll(so,"blocks",b) ? "全" : names(blockParts(so, b))) || "—")}</span>`).join("　")}</div>` : ""}
+      ${sectionBlocks(so).length && !(hasGrid && (so.blockRows || []).length) ? `<div class="prb">${sectionBlocks(so).map((b) => `<span><b>${h(b)}</b> ${h((assignmentIsAll(so,"blocks",b) ? "全" : names(blockParts(so, b))) || "—")}</span>`).join("　")}</div>` : ""}
       ${inner}
       ${mm ? `<div class="prm"><b>総括</b>　${h(mm)}</div>` : ""}
     </div></div></section>`;
