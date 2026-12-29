@@ -80,7 +80,7 @@ async function checkPDFPreviousFeedback(page,width,{screenshot}) {
     const before=await snapshot();
     await page.locator('[data-act="songmenu"]').click();
     await page.locator('[data-act="m-pdf"]').click();
-    await page.waitForSelector('#prpage .xlt');
+    await page.locator('[data-act="pdf-layout"][data-id="a4"]').click();await page.waitForSelector('#prpage .xlt');
     await page.waitForFunction(()=>!U.lookWait);
     await preview.locator('.prp').first().waitFor();
     assert.equal(await checkbox.count(),1,'The LIVE PDF preview needs a previous-feedback control');

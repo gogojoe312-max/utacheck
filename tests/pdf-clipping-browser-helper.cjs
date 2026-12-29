@@ -28,7 +28,7 @@ async function checkPDFClipping(page,width,{screenshot}){
   }
   await page.evaluate(async()=>{save();await saveNow();if(saveErr)throw Error('Note save');});
   const preserved=await page.evaluate(()=>JSON.parse(JSON.stringify({songs:S.songs,notes:S.notes,groups:S.groups,shows:S.shows})));
-  const open=async()=>{await page.locator('[data-act="songmenu"]').click();await page.locator('[data-act="m-pdf"]').click();await page.waitForSelector('#prpage .xlt');await page.waitForFunction(()=>!U.lookWait);await page.evaluate(async()=>{await document.fonts.ready;fitPrintDOM();});};
+  const open=async()=>{await page.locator('[data-act="songmenu"]').click();await page.locator('[data-act="m-pdf"]').click();await page.locator('[data-act="pdf-layout"][data-id="a4"]').click();await page.waitForSelector('#prpage .xlt');await page.waitForFunction(()=>!U.lookWait);await page.evaluate(async()=>{await document.fonts.ready;fitPrintDOM();});};
   await open();await screenshot(page,width,'pdf-annotated-original-preview');
   // Inspect ALL rendered glyph rectangles, including text clipped by a cell,
   // not just the document's nominal width or its clipped outer screenshot.

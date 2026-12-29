@@ -51,6 +51,10 @@ async function checkLyricBreaks(page,width,{mode,assertFits,screenshot}){
   await page.locator('[data-act="rec-song-actions"][data-id="qa-break-rec"]').click();
   await page.getByRole('dialog',{name:'曲の操作',exact:true}).locator('[data-act="rpdf"]').click();
   await page.locator('#prpage').waitFor({state:'visible'});
+  if (await page.locator('#prpage[data-layout="phone"]').count()) {
+    assert.deepEqual(await page.locator('#prpage .phone-who').allTextContents(),expected.map(String),'Phone PDF paragraph numbers');
+    await page.locator('[data-act="pdf-layout"][data-id="a4"]').click();
+  }
   assert.deepEqual(await page.locator('#prpage .prn').allTextContents(),expected.map(String),'PDF uses the same paragraph numbers');
   await assertFits(page);await screenshot(page,width,'rec-numbered-pdf');
   await mode(page,true,false,'live');

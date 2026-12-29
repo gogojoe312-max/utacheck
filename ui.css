@@ -503,3 +503,29 @@ select.field{appearance:auto}textarea.field{resize:vertical}
  #safe-mode-banner{position:fixed;top:var(--light-banner-top);left:0;right:0;display:flex;height:44px;align-items:center;justify-content:center;gap:8px;font-size:12px;line-height:1.25;color:#cfe3ff;background:#1c293c;z-index:8}
  #safe-mode-banner button{min-height:38px;padding:0 10px;border-radius:9px;font-size:13px;font-weight:600;color:#e8f2ff;background:#344966}
 }
+
+/* A phone PDF inherits the same typeface as the LIVE / REC reader. */
+.pdf-layout{display:flex;gap:3px;flex:none;margin:8px 12px;padding:3px;border-radius:12px;background:var(--panel2)}
+.pdf-layout button{flex:1;background:transparent;color:var(--text);border:0;border-radius:9px;min-height:38px;font:inherit;font-weight:600}
+.pdf-layout [aria-pressed="true"]{background:var(--accent);color:#10141b}
+#prpage[data-layout="phone"]{width:100%;max-width:390px;margin:0 auto}
+.phone-sheet{color:#141821;background:#fff;padding:14px 15px 18px;line-height:1.65;font-size:17px;letter-spacing:normal;overflow-wrap:anywhere;word-break:normal;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+.phone-sheet + .phone-sheet{margin-top:12px}
+.phone-sheet header{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 10px;border-bottom:1px solid #9cabbf;padding:0 0 9px;margin-bottom:2px}
+.phone-title{font-size:21px;font-weight:700;line-height:1.38;min-width:0}
+.phone-title span,.phone-who{color:#164ec4;font-weight:700}
+.phone-detail{font-size:13px;line-height:1.5;color:#566070;min-width:0}
+.phone-line{display:flex;gap:8px;align-items:baseline;padding:1px 0}
+.phone-line.phone-start{margin-top:9px;padding-top:9px;border-top:1px solid #d0d7e1}
+.phone-sheet header + .phone-start,.phone-blocks + .phone-start{margin-top:0;border-top:0}
+.phone-who{width:19%;flex:none;font-size:14px;line-height:1.55;white-space:pre-wrap}
+.phone-change{text-decoration:underline}
+.phone-part{flex:1;min-width:0}
+.phone-lyric,.phone-note,.phone-summary{white-space:pre-wrap}
+.phone-lyric{font-weight:400}
+.phone-lyric u{text-decoration:none;border-bottom:2px solid #ce3423}
+.phone-note{font-size:14px;line-height:1.5;font-weight:600;margin:4px 0 2px;padding:3px 8px;background:#ffede8;color:#a32116;border-left:3px solid #c73220}
+.phone-previous{display:inline-block;white-space:nowrap;vertical-align:baseline;border:1px solid #8993a1;color:#424c5d;font-size:12px;font-weight:500;line-height:1.4;padding:0 4px;border-radius:4px;background:#fff}
+.phone-blocks,.phone-summary{font-size:14px;padding:7px 0;color:#414f67}
+.phone-summary{margin-top:10px;border-top:1px solid #9cabbf}
+

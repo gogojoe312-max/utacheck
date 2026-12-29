@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.130";
+const APP_VER = "16.41.58.131";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -7111,9 +7111,9 @@ function render(background = false) {
   const pend = alertPending();
   if (pend) app.innerHTML = viewAlert(pend);
   else if (S.recMode && U.view === "recplan") app.innerHTML = viewPlan();
-  else if (S.recMode && U.view === "recprint") app.innerHTML = viewRecPrint();
+  else if (S.recMode && U.view === "recprint") app.innerHTML = viewPDF(true);
   else if (U.view === "absent") app.innerHTML = viewAbsent();
-  else if (U.view === "print") app.innerHTML = viewPrint();
+  else if (U.view === "print") app.innerHTML = viewPDF(false);
   else if (U.view === "live") app.innerHTML = viewLive();
   else if (U.view === "summary") app.innerHTML = viewSummary();
   else app.innerHTML = viewSetup();
@@ -9387,9 +9387,10 @@ async function savePrintPDF() {
   buttons.forEach(b=>{b.disabled=true;b.textContent="PDF作成中…";});
   const previousOption = document.getElementById("pdf-include-previous");
   if (previousOption) previousOption.disabled = true;
+  document.querySelectorAll('[data-act="pdf-layout"]').forEach(b=>{b.disabled=true;});
   try{
     await PrintPDF.prepareExport();
-    if(U.lookWait)await U.lookWait;
+    if(U.lookWait && document.getElementById("prpage")?.dataset?.layout !== "phone")await U.lookWait;
     if(document.fonts?.ready)await document.fonts.ready;
     if(U.view!==view||JSON.stringify(S)!==before)throw new Error("内容が変わりました。PDF画面を開き直してください。");
     fitPrintDOM();
@@ -9410,6 +9411,7 @@ async function savePrintPDF() {
     buttons.forEach(b=>{b.disabled=false;b.textContent="PDFで保存";});
     const option = document.getElementById("pdf-include-previous");
     if (option) option.disabled = false;
+    document.querySelectorAll('[data-act="pdf-layout"]').forEach(b=>{b.disabled=false;});
   }
 }
 
@@ -11675,13 +11677,110 @@ function viewPlan() {
 }
 
 /* ---- レコーディングの歌詞をPDFにする ---- */
-function viewRecPrint() {
+// The layout belongs to this preview session, never to a show or a publication.
+function viewPDF(rec) {
+  const phone = U.pdfLayout ? U.pdfLayout === "phone" : matchMedia("(max-width: 600px), (pointer: coarse) and (max-height: 500px)").matches;
+  const tabs = '<div class="pdf-layout noprint" role="group" aria-label="PDFの形式">' +
+    [["phone", "スマホ縦"], ["a4", "A4 印刷用"]].map(([id,label]) =>
+      '<button data-act="pdf-layout" data-id="' + id + '" aria-pressed="' + (phone === (id === "phone")) +
+      '"' + (U.pdfBuilding ? ' disabled' : '') + '>' + label + '</button>').join("") + '</div>';
+  return rec ? viewRecPrint(phone, tabs) : viewPrint(phone, tabs);
+}
+
+function phoneSheet(title, detail, body) {
+  const split = String(title).match(/^((?:M|EN)\s*\d+(?:[（(][^）)]{1,8}[）)])?)\s+(.+)$/i);
+  return '<section class="prs phone-sheet"><header><div class="phone-title">' +
+    (split ? '<span>' + h(split[1]) + '</span> ' + h(split[2]) : h(title)) + '</div>' +
+    (detail ? '<div class="phone-detail">' + h(detail) + '</div>' : '') +
+    '</header>' + body + '</section>';
+}
+
+function phoneRow(name, text, notes, start, status = "") {
+  return '<div class="phone-line' + (start ? ' phone-start' : '') + '">' +
+    '<div class="phone-who' + (status ? ' phone-change' : '') + '">' + h(name) + '</div>' +
+    '<div class="phone-part"><div class="phone-lyric">' + text + '</div>' + notes + '</div></div>';
+}
+
+// Preserve character offsets in the source, even with inline singer names and manual breaks.
+function phonePhrase(line, notes, skip) {
+  const breaks = new Set(lyricBreakOffsets(line));
+  const chars = Array.from(line.t || "");
+  let mark = false, out = "";
+  for (let i = skip; i < chars.length; i++) {
+    const active = notes.some(n => n.from == null || (n.from <= i && i <= n.to));
+    if (mark !== active) { out += active ? '<u>' : '</u>'; mark = active; }
+    if (i !== skip && breaks.has(i)) out += '<br>';
+    out += h(chars[i]);
+  }
+  return out + (mark ? '</u>' : '');
+}
+
+function phoneFeedback(note, previous) {
+  const body = [(note.tags || []).map(tagName).join("・"), note.pitch && pitchLabel(note.pitch), note.memo]
+    .filter(Boolean).join("　");
+  return '<div class="phone-note">' + h(body || '指摘') +
+    (previous ? ' <span class="phone-previous">前回</span>' : '') + '</div>';
+}
+
+function phoneLiveSheet(so, notes, previous, allNotes, memo) {
+  const earlier = previous ? allNotes.filter(n => n.songId === previous.id && !(n.tags || []).includes("good")) : [];
+  const blocks = blocksOf(so).map(b =>
+    h(b) + '　' + h((assignmentIsAll(so,"blocks",b) ? "全" : names(blockParts(so,b))) || "—"));
+  let body = blocks.length ? '<div class="phone-blocks">' + blocks.join("<br>") + '</div>' : "";
+  let last = "", gap = true;
+  so.lines.forEach((line,i) => {
+    if (line.cut) return;
+    if (line.gap) { gap = true; return; }
+    const inline = !line.label && !line.labelRaw && !line.raw && !line.parts?.length &&
+      String(line.t || "").match(/^〔([^〔〕\n]{1,40})〕(?=\S|\s+\S)/);
+    let who = inline ? inline[1] : (labelOf(so,i) || line.labelRaw || line.raw || "");
+    if (line.extraRaw && !who.includes(line.extraRaw)) who += (who ? "　" : "") + line.extraRaw;
+    const status = lineStatus(so,i);
+    const start = gap || !!who && who !== last || !!status;
+    const current = notes.filter(n => covers(n,i));
+    const past = earlier.filter(n => n.lineIdx === i);
+    const sameText = previous?.lines?.[i]?.t === line.t;
+    const feedback = current.filter(n => n.lineIdx === i).map(n => phoneFeedback(n,false)).join("") +
+      (sameText ? past.map(n => phoneFeedback(n,true)).join("") : past.length ? '<span class="phone-previous">前回</span>' : '');
+    const phrase = phonePhrase(line,sameText ? current.concat(past) : current,inline ? Array.from(inline[0]).length : 0);
+    body += phoneRow(start ? who : "", phrase, feedback, start, status);
+    last = who || (gap ? "" : last);
+    gap = false;
+  });
+  if (memo) body += '<div class="phone-summary"><b>総括</b>　' + h(memo) + '</div>';
+  const group = S.groups.find(g => g.id === so.groupId);
+  return phoneSheet(songName(so), [group && groupDisplayName(group), showName(so.showId)].filter(Boolean).join("　"), body);
+}
+
+function phoneRecSheet(so, numberedRows, marks, hidden) {
+  let body = "", gap = true;
+  so.lines.forEach((line,i) => {
+    if (line.cut || hidden.has(i)) return;
+    if (line.gap) { gap = true; return; }
+    const mark = marks.info[i];
+    if (mark) body += '<div class="phone-blocks">' + h(mark.vt) + '</div>';
+    for (const segment of numberedRows[i]) {
+      const first = segment.index === 0;
+      const cue = first && recordingAssignmentCue(so,i);
+      const who = [first && line.tag ? "［" + line.tag + "］" : "", segment.sec,
+        S.recBars && segment.number != null ? String(segment.number) : "",
+        first && (cue?.start ? cue.text : line.labelRaw || line.label)].filter(Boolean).join(" ");
+      const text = line.add ? "（" + segment.text + "）" : segment.text;
+      body += phoneRow(who,h(text),"",gap || !!segment.sec || !!mark && first || !!cue?.start);
+      gap = false;
+    }
+  });
+  return phoneSheet(so.title,so.credit,body);
+}
+
+
+function viewRecPrint(phone = false, tabs = "") {
   const so = recSong();
   if (!so) return `<div class="hd"><button class="ic" data-act="recback">‹</button><b>PDF</b></div>`;
   const numberedRows = recordingBarRows(so);
   const vm3 = vtMarks(so);
   const hiddenRecLines = recordingHiddenLineIndexes(so);
-  const trs = so.lines.map((l, i) => {
+  const trs = phone ? [] : so.lines.map((l, i) => {
     if (l.cut || hiddenRecLines.has(i)) return "";
     if (l.gap) return `<tr class="prz"><td class="prn"></td><td class="prx"></td></tr>`;
     const vh3 = vm3.info[i];
@@ -11693,8 +11792,9 @@ function viewRecPrint() {
     <span class="grow"></span>
     <button class="chip sm" data-act="rbars" style="${S.recBars ? "background:var(--accent);color:#0A0A0A" : ""}">番号</button>
     <button class="chip sm" data-act="doprint" style="background:var(--accent);color:#0A0A0A">PDFで保存</button></div>
+  ${tabs}
   <div class="scroll">
-    <div class="pr" id="prpage"><section class="prs"><div class="prbox"><div class="prin">
+    ${phone ? `<div id="prpage" data-layout="phone">${phoneRecSheet(so,numberedRows,vm3,hiddenRecLines)}</div>` : `<div class="pr" id="prpage"><section class="prs"><div class="prbox"><div class="prin">
       <h3>${h(so.title)}<span class="prc">　${h(so.credit)}</span></h3>
       ${(() => {
         const nc2 = Math.max(1, Math.min(4, Number(so.cols || 1)));
@@ -11705,7 +11805,7 @@ function viewRecPrint() {
         return `<div style="display:flex;gap:6mm;align-items:flex-start">${
           parts.map((pp) => `<div style="flex:1;min-width:0"><table class="prg" style="table-layout:auto">${pp}</table></div>`).join("")}</div>`;
       })()}
-    </div></div></section></div>
+    </div></div></section></div>`}
     <div class="noprint" style="height:40px"></div>
   </div>`;
 }
@@ -11724,7 +11824,7 @@ const PR_BASE = 15;   // 画面の基準の文字の大きさ
 // 1曲は必ず1枚に収める。紙の幅の中で折り返し、高さに収まるまで文字を小さくする。
 function fitPrintDOM() {
   const pr = document.getElementById("prpage");
-  if (!pr) return;
+  if (!pr || pr.dataset.layout === "phone") return;
   pr.style.transform = "none";
   pr.querySelectorAll(".prs").forEach((sec) => {
     const box = sec.querySelector(".prbox");
@@ -11802,7 +11902,7 @@ function autoPrint() {
   // Keep the preview available; the explicit PDF button generates a real file.
 }
 
-function viewPrint() {
+function viewPrint(phone = false, tabs = "") {
   // この公演の曲すべてが対象。グループでは絞らない。
   const all = SONGS();
   const picked = U.printPick ? all.filter((x) => U.printPick.includes(x.id)) : all;
@@ -11810,7 +11910,7 @@ function viewPrint() {
   let needWide = false;
   let landVotes = 0, portVotes = 0;
   // 元のExcelの見た目を、まだ読んでいなければ読む（読めたら組み直す）
-  const originalLayoutSongs = picked.filter(so => !so.lines.some(l => l.sourceCut != null && !!l.cut !== !!l.sourceCut));
+  const originalLayoutSongs = phone ? [] : picked.filter(so => !so.lines.some(l => l.sourceCut != null && !!l.cut !== !!l.sourceCut));
   if (prLook() !== "plain" && originalLayoutSongs.some((so) => (so.xls || so.xlsSourceId || so.sheetName) && XLOOK[so.id] === undefined)) {
     U.lookWait = ensureLooks(originalLayoutSongs).then(() => { U.lookWait = null; if (U.view === "print") render(); });
   }
@@ -11819,6 +11919,7 @@ function viewPrint() {
   const body = picked.map((so) => {
     const ns0 = allNotes.filter((n) => n.songId === so.id && n.showId === S.showId);
     const previous = includePrevious ? prevSongOf(so) : null;
+    if (phone) return phoneLiveSheet(so, ns0, previous, allNotes, songMemo(so.id));
     const previousLines = new Set();
     if (previous && previous.id !== so.id) {
       for (const note of allNotes) {
@@ -12006,7 +12107,7 @@ function viewPrint() {
 
   if (landVotes > portVotes) needWide = true;
   const anyLook = prLook() !== "plain" && picked.some((so) => XLOOK[so.id]);
-  const noGrid = anyLook ? [] : picked.filter((x) => {
+  const noGrid = phone || anyLook ? [] : picked.filter((x) => {
     const withT = x.lines.filter((l) => l.t);
     const ok = withT.filter((l) => /^[A-Z]+\d+$/.test(l.cell || "") && /^[A-Z]+\d+$/.test(l.lcell || ""));
     return withT.length && ok.length < withT.length * 0.8;
@@ -12016,14 +12117,15 @@ function viewPrint() {
   <div class="hd noprint"><button class="ic" data-act="go-live">‹</button><b>PDF・印刷</b>
     <span class="grow"></span>
     <button class="chip sm" data-act="doprint" style="background:var(--accent);color:#0A0A0A">PDFで保存</button></div>
+  ${tabs}
   ${picked.length ? `<div class="noprint row" style="padding:0 14px 8px;flex-wrap:wrap">
     <label class="row grow" style="min-height:44px;font-size:14px;white-space:nowrap">
       <input id="pdf-include-previous" type="checkbox" style="width:20px;height:20px;accent-color:var(--accent)" ${includePrevious ? "checked" : ""} ${U.pdfBuilding ? "disabled" : ""}>
       前回の指摘を含める
     </label>
-    ${picked.some((so) => so.xls || so.xlsSourceId || so.sheetName) ? `<button class="chip sm" data-act="prlook">${prLook() === "plain" ? "Excelの見た目" : "見やすい並び"}</button>` : ""}
+    ${!phone && picked.some((so) => so.xls || so.xlsSourceId || so.sheetName) ? `<button class="chip sm" data-act="prlook">${prLook() === "plain" ? "Excelの見た目" : "見やすい並び"}</button>` : ""}
   </div>` : ""}
-  ${U.lookWait ? `<div class="noprint" style="padding:8px 14px;font-size:11px;color:var(--dim)">元のExcelの見た目を読んでいます…</div>` : ""}
+  ${!phone && U.lookWait ? `<div class="noprint" style="padding:8px 14px;font-size:11px;color:var(--dim)">元のExcelの見た目を読んでいます…</div>` : ""}
   ${noGrid.length ? `<div class="noprint" style="padding:8px 14px;font-size:11px;color:var(--bad)">
     ${h(noGrid.map((x) => songName(x)).join("、"))} は元の並びを再現できません。Excelから読み込み直すと同じ並びになります。</div>` : ""}
   <div class="scroll">
@@ -12032,7 +12134,7 @@ function viewPrint() {
       ${anyLook ? "この歌割表は横長なので" : "この曲は歌割表が横に2段あるので"}、紙は<b>横向き</b>で組んでいます。
       PDFも横向きで保存します。
     </div>` : ""}
-    <div class="pr${needWide ? " land" : ""}" id="prpage" data-include-previous="${includePrevious}">${body}</div>
+    <div class="${phone ? "phone-pages" : needWide ? "pr land" : "pr"}" id="prpage" data-layout="${phone ? "phone" : "a4"}" data-include-previous="${includePrevious}">${body}</div>
     ${body ? "" : `<p class="noprint" style="padding:30px;text-align:center;color:var(--dim);font-size:13px">この公演には曲がありません</p>`}
     <div class="noprint" style="height:40px"></div>
   </div>`;
@@ -13571,6 +13673,13 @@ document.addEventListener("click", async (e) => {
       if (id && !target) break;
       commitFields(); U.picker = false; U.printPick = target ? [target.id] : null; U.view = "print"; render(); autoPrint(); break;
     }
+    case "pdf-layout":
+      if (!U.pdfBuilding && ["phone","a4"].includes(id) && ["print","recprint"].includes(U.view)) {
+        U.pdfLayout = id; render(true);
+        const preview = document.getElementById("prpage");
+        if (preview?.parentElement) preview.parentElement.scrollTop = 0;
+      }
+      break;
     case "doprint": void savePrintPDF(); break;
     case "prlook": setPrLook(prLook() === "plain" ? "xl" : "plain"); render(); break;
     case "ghstart": gistStart(id); break;

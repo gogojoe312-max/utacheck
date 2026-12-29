@@ -35,6 +35,10 @@ async function checkRecordingSegmentSections(page,width,{screenshot}){
   await page.evaluate(()=>{U.secView='';U.overview=true;renderPointers.clear();scrollingUntil=0;render();});
   assert.equal(await page.locator('#sec-Rap').evaluate(el=>el.nextElementSibling.dataset.segment),'1');
   await page.evaluate(()=>{U.view='recprint';U.overview=false;renderPointers.clear();scrollingUntil=0;render();});
+  if(await page.locator('#prpage[data-layout="phone"]').count()){
+    assert((await page.locator('#prpage .phone-who').allTextContents()).some(s=>s.trim()==="Rap 76"));
+    await page.locator('[data-act="pdf-layout"][data-id="a4"]').click();
+  }
   assert.equal(await page.locator('tr[data-line="0"][data-segment="1"] .prn').innerText(),'Rap 76');
   // Unrelated restored LIVE cuts used to replace the REC lyric DOM after opening.
   await page.evaluate(async()=>{

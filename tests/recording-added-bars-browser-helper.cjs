@@ -61,6 +61,10 @@ async function checkRecordingAddedBars(page,width,{screenshot,promptNext}){
   assert.equal((await page.locator('[data-act="jumpline"][data-i="5"] .ovwn').innerText()).trim(),'64');
   await screenshot(page,width,'rec-added-bars-overview');
   await page.evaluate(()=>{U.view='recprint';renderPointers.clear();scrollingUntil=0;render();});
+  if(await page.locator('#prpage[data-layout="phone"]').count()){
+    assert((await page.locator('#prpage .phone-who').allTextContents()).some(s=>s.trim()==="煽り 64"));
+    await page.locator('[data-act="pdf-layout"][data-id="a4"]').click();
+  }
   assert.equal((await page.locator('tr[data-line="5"] .prn').innerText()).trim(),'煽り 64');
   await screenshot(page,width,'rec-added-bars-print');
   assert.equal(await page.evaluate(expected=>JSON.stringify({notes:S.notes,recs:S.recs,plan:S.plan,source:recSong().lines.filter(l=>!l.add)})===expected,preserved),true);
