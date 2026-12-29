@@ -518,7 +518,7 @@ select.field{appearance:auto}textarea.field{resize:vertical}
 .phone-line{display:flex;gap:8px;align-items:baseline;padding:1px 0}
 .phone-line.phone-start{margin-top:9px;padding-top:9px;border-top:1px solid #d0d7e1}
 .phone-sheet header + .phone-start,.phone-blocks + .phone-start{margin-top:0;border-top:0}
-.phone-who{width:19%;flex:none;font-size:14px;line-height:1.55;white-space:pre-wrap}
+.phone-who{color:#000;width:19%;flex:none;font-size:14px;line-height:1.55;white-space:pre-wrap}
 .phone-change{text-decoration:underline}
 .phone-part{flex:1;min-width:0}
 .phone-lyric,.phone-note,.phone-summary{white-space:pre-wrap}

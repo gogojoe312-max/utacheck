@@ -68,6 +68,7 @@ async function checkPhonePDF(page,width,{screenshot}={}) {
       assert.match(view.text,/A\s+甲.*B\s+乙/s);
       assert.equal(await phone.locator('.phone-note').first().evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 107, 74)');
       assert.equal(await phone.locator('.phone-lyric u').first().evaluate(el=>getComputedStyle(el).borderBottomColor),'rgb(255, 107, 74)');
+      assert.equal(await phone.locator('.phone-who').first().evaluate(el=>getComputedStyle(el).color),'rgb(0, 0, 0)');
       assert.deepEqual(view.who.slice(0,2),['甲','乙']);
       assert.equal(view.marked,'合成','Underline follows Unicode characters, not UTF-16 units');
       assert.match(view.notes.join(' '),/旧テイク.*今回の指摘.*最後の指摘/s);
