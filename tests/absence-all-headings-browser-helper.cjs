@@ -66,10 +66,19 @@ async function runMemberLargePicker(page,width,{screenshot}){
  const stable=value=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable(value[key])])):value;
  const digest=async()=>Object.fromEntries(Object.entries(await snapshot()).map(([key,value])=>[key,require('node:crypto').createHash('sha256').update(JSON.stringify(stable(value))).digest('hex')]));
  const before=await digest();assert.deepEqual(await page.evaluate(()=>[S.songs.length,S.pubNotes.length,S.shows.length,S.members.length]),[439,1660,27,71]);
+ const openLargeShow=async()=>{
+   // The latest mark belongs to a different, 16-song show. Verify the new
+   // default before explicitly opening the 19-song stress fixture.
+   const last=packet.notes.at(-1).showId;
+   assert.equal(await page.locator('#summary-show').inputValue(),last);
+   assert.equal(await page.locator('#summary-show option').first().getAttribute('value'),last);
+   await page.locator('#summary-show').selectOption('large-show-0');
+ };
+ await openLargeShow();
  await page.locator('[data-act="summary-lyrics"]').click({timeout:15000});await page.locator('[data-act="songpicker"]').waitFor({state:'visible'});
  await page.evaluate(()=>{window.__largePicker={names:memberAbsenceNames,notes:memberViewNotes,projections:0};const notes=memberViewNotes;memberViewNotes=function(...args){window.__largePicker.projections++;return notes(...args);};});
  const started=Date.now();try{await page.locator('[data-act="songpicker"]').click({timeout:15000});await page.locator('.mask [data-act="jump"]').first().waitFor({state:'visible'});assert.equal(await page.locator('.mask [data-act="jump"]').count(),19);await screenshot(page,width,'member-large-library-picker-open');assert((await page.evaluate(()=>window.__largePicker.projections))<10,'The picker projects received notes once rather than for every unread count');await page.locator('.mask [data-act="jump"][data-i="4"]').click();await page.waitForFunction(()=>U.songIdx===4&&!U.picker);}finally{await page.evaluate(()=>{if(window.__largePicker){memberViewNotes=window.__largePicker.notes;delete window.__largePicker;}});}
- assert.deepEqual(await digest(),before);await page.evaluate(async()=>{save();await saveNow();});await page.reload();await page.waitForFunction(()=>normalStartupInitialized);assert.deepEqual(await digest(),before);await page.locator('[data-act="summary-lyrics"]').click({timeout:15000});await page.locator('[data-act="songpicker"]').click({timeout:15000});assert.equal(await page.locator('.mask [data-act="jump"]').count(),19);await screenshot(page,width,'member-large-library-picker-after-reload');
+ assert.deepEqual(await digest(),before);await page.evaluate(async()=>{save();await saveNow();});await page.reload();await page.waitForFunction(()=>normalStartupInitialized);assert.deepEqual(await digest(),before);await openLargeShow();await page.locator('[data-act="summary-lyrics"]').click({timeout:15000});await page.locator('[data-act="songpicker"]').click({timeout:15000});assert.equal(await page.locator('.mask [data-act="jump"]').count(),19);await screenshot(page,width,'member-large-library-picker-after-reload');
  return {memberLargePickerFullReceivedLibrary:true,memberLargePickerNoRepeatedProjection:true,memberLargePickerSaveReload:true,memberLargePickerElapsedMs:Date.now()-started};
 }
 module.exports.checkMemberLargePicker=checkMemberLargePicker;

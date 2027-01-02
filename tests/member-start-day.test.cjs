@@ -12,10 +12,24 @@ function fixture(){
  ],songs:['old','latest','rh','hidden'].map(showId=>({showId,groupId:'member-source'})).concat([{showId:'other',groupId:'other'}])};
  const c={S,U:{songIdx:4,showFilter:'',allShows:true},viewer:true,preview:null,preference:null,
   VIEW:()=>c.viewer,showsNewestFirst:()=>S.shows.slice().sort((a,b)=>b.ts-a.ts),liveGroups:()=>S.groups,showGroupIds:sw=>[sw.groupId],recoveryMaterialShow:()=>false,syncShowGroup(){},readViewSelection:()=>c.preference};vm.createContext(c);
- for(const name of ['performanceDateOrder','performanceSelectionOrder','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceGroups','latestPerformance','restoreViewSelection','memberDayKey','memberPerformanceIsToday','memberAssignmentEndDay','memberCanReviewAssignments'])vm.runInContext(fn(name),c);
+ for(const name of ['performanceDateOrder','performanceSelectionOrder','memberPerformanceDates','memberPerformanceDateOrder','memberPerformanceGroups','memberFeedbackOrder','latestPerformance','restoreViewSelection','memberDayKey','memberPerformanceIsToday','memberAssignmentEndDay','memberCanReviewAssignments'])vm.runInContext(fn(name),c);
  return c;
 }
-test('member latest means actual performance date, regardless of creation order or old owner/archive metadata',()=>{
+test('member date fallback resolves yearless New Year; only visible received notes override it',()=>{
+ const {S,latestPerformance}=fixture();
+ S.shows=[{id:'old',name:'12/27 GP',ts:Date.UTC(2026,11,27)},{id:'latest',name:'1/2',ts:Date.UTC(2026,11,20)}];
+ S.songs=S.shows.map(x=>({showId:x.id,id:x.id,groupId:S.groupId,lines:[{t:'test'},{cut:true}]}));
+ S.pubNotes=[];
+ const first=()=>latestPerformance(S.groupId).id;
+ assert.equal(first(),'latest');
+ S.pubNotes.push({showId:'old',songId:'old',lineIdx:0});
+ assert.equal(first(),'old');
+ S.pubNotes.push({showId:'latest',songId:'latest',lineIdx:1},{showId:'latest',songId:'old',lineIdx:0});
+ assert.equal(first(),'old');
+ S.pubNotes.push({showId:'latest',songId:'latest',lineIdx:0});
+ assert.equal(first(),'latest');
+});
+test('member without feedback uses actual performance date, regardless of creation order or old owner/archive metadata',()=>{
  const c=fixture(),before=JSON.stringify(c.S);assert.equal(c.latestPerformance('member-source').id,'rh');assert.equal(JSON.stringify(c.S),before);
 });
 test('boot chooses latest with no preference and with a persisted older preference, without rewriting shows or songs',()=>{

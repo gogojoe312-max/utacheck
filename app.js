@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.134";
+const APP_VER = "16.41.58.135";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1677,7 +1677,9 @@ function performanceSelectionOrder(list, dateOf=performanceDateOrder) {
 }
 function performanceFolderGroups(list, includeEmpty = false, scope = null) {
   const groups = new Map();
-  performanceSelectionOrder(list).forEach(show => {
+  // Member lists already have the received feedback order, including unfiled shows.
+  const memberList = scope === null && typeof VIEW === "function" && VIEW();
+  (memberList ? list : performanceSelectionOrder(list)).forEach(show => {
     const name = show.folder || "";
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push(show);
@@ -1687,6 +1689,7 @@ function performanceFolderGroups(list, includeEmpty = false, scope = null) {
       if (!groups.has(name)) groups.set(name, []);
     });
   }
+  if (memberList) return [...groups];
   // First appearance after the one date sort is the folder's newest performance.
   // Manual order belongs to the visible group, never to another group's list.
   const saved = scope === null ? null : S.performanceFolderOrders?.[JSON.stringify([scope])];
@@ -2195,7 +2198,7 @@ function latestPerformance(groupId, pool = showsNewestFirst()) {
     : !recoveryMaterialShow(sw) && (!groupId || showGroupIds(sw).includes(groupId) || sw.deliveryMode === "song" && sw.groupId === groupId)));
   const actual = list.filter(sw => !/リハ|通し|ゲネ|rehearsal|(?:^|\s)(?:GP|RH)(?:\s|$)/i.test(sw.name || ""));
   const candidates = VIEW() ? memberPerformanceGroups(list).map(row => row.show) : actual.length ? actual : list;
-  return (VIEW() ? performanceSelectionOrder(candidates, memberPerformanceDateOrder) : candidates)[0] || null;
+  return (VIEW() ? memberFeedbackOrder(candidates) : candidates)[0] || null;
 }
 function setShowFilter(id) {
   const previous = U.showFilter;
@@ -8689,6 +8692,30 @@ function memberPerformanceGroups(list) {
   }
   return [...groups.values()];
 }
+// Only this recipient's published notes count. Personal notes, recorder offsets,
+// the editor's selection and the time of a fetch are not feedback chronology.
+function memberFeedbackOrder(shows) {
+  if (shows.length < 2) return shows;
+  const visible = new Set(shows.map(sw => sw.id));
+  const songs = new Map();
+  for (const so of S.songs) {
+    if (visible.has(so.showId) && (!S.groupId || !so.groupId || so.groupId === S.groupId)) songs.set(so.id,so);
+  }
+  const last = new Map();
+  // Legacy packets already append new marks. Resolve song IDs after receipt;
+  // indices in the publication no longer identify songs in earlier snapshots.
+  const notes = S.pubNotes || [];
+  for (let i = notes.length - 1; i >= 0; --i) {
+    const n = notes[i], so = songs.get(n.songId);
+    if (!so || last.has(so.showId) || n.showId !== so.showId) continue;
+    if (!Number.isInteger(n.lineIdx) || !so.lines?.[n.lineIdx]) continue;
+    const end = n.from == null && Number.isInteger(n.lineEnd) ? Math.max(n.lineIdx,n.lineEnd) : n.lineIdx;
+    if (so.lines.slice(n.lineIdx,end+1).some(l => !l.cut)) last.set(so.showId,i);
+  }
+  const now = Date.now();
+  return shows.map(sw => ({sw,rank:last.get(sw.id) ?? -1,day:memberAssignmentEndDay(sw,now) ?? -Infinity}))
+    .sort((a,b) => b.rank - a.rank || b.day - a.day).map(row => row.sw);
+}
 function memberAvailableShows() {
   return showsNewestFirst().filter(sw => !sw.hidden && S.songs.some(so => so.showId === sw.id
     && (!S.groupId || !so.groupId || so.groupId === S.groupId)));
@@ -8704,7 +8731,7 @@ function normalizeMemberPerformanceSelection() {
   return true;
 }
 function summaryShows() {
-  if (VIEW()) return memberPerformanceGroups(memberAvailableShows()).map(row => row.show);
+  if (VIEW()) return memberFeedbackOrder(memberPerformanceGroups(memberAvailableShows()).map(row => row.show));
   return showsNewestFirst().filter(sw => !sw.hidden && (
     S.songs.some(so => so.showId === sw.id && (!S.groupId || !so.groupId || songDeliveryGroupId(so) === S.groupId))
     || sw.recoverySource !== "original-workbooks" && !S.songs.some(so => so.showId === sw.id) && (!S.groupId || showGroupIds(sw).includes(S.groupId) || sw.deliveryMode === "song" && sw.groupId === S.groupId)));
@@ -8712,9 +8739,12 @@ function summaryShows() {
 function summaryShowPicker() {
   if (S.recMode) return "";
   const list = summaryShows();
+  const viewer = typeof VIEW === "function" && VIEW();
+  const all = `<option value="" ${U.allShows ? "selected" : ""}>全公演をまとめる</option>`;
   return `<label class="summary-show-picker"><span>公演・日付</span><select id="summary-show" aria-label="公演・日付">
-    <option value="" ${U.allShows ? "selected" : ""}>全公演をまとめる</option>
+    ${viewer ? "" : all}
     ${performanceFolderGroups(list, false, typeof VIEW === "function" && !VIEW() ? S.groupId || "" : null).map(([name, shows]) => `<optgroup label="${h(name || "フォルダなし")}">${shows.map(sw => `<option value="${h(sw.id)}" ${!U.allShows && sw.id === S.showId ? "selected" : ""}>${h(sw.name)}</option>`).join("")}</optgroup>`).join("")}
+    ${viewer ? all : ""}
   </select></label>`;
 }
 function selectSummaryShow(id) {
@@ -8906,9 +8936,10 @@ function selectViewerMember(id) {
   render();
 }
 function summarySongs() {
-  const allowed = new Set(summaryShows().map(sw => sw.id));
-  return S.songs.filter(so => (U.allShows ? allowed.has(so.showId) : so.showId === S.showId)
+  const order = new Map(summaryShows().map((sw,i) => [sw.id,i]));
+  const list = S.songs.filter(so => (U.allShows ? order.has(so.showId) : so.showId === S.showId)
     && (!S.groupId || !so.groupId || so.groupId === S.groupId));
+  return U.allShows && VIEW() ? list.sort((a,b) => order.get(a.showId)-order.get(b.showId)) : list;
 }
 function summaryMemo(so) { return String(songMemo(so.id, so.showId)).trim(); }
 function memberNoteLocation(n) {
@@ -12204,7 +12235,7 @@ function viewPrint(phone = false, tabs = "") {
 function viewSetup() {
   if (VIEW()) {
     // Saved folder names group navigation without changing the received shows.
-    const allShows = performanceSelectionOrder(showsFor());
+    const allShows = showsFor();
     const unreadIn = (sid) => S.songs.filter((x) => x.showId === sid && isUnread(x)).length;
     const showRow = (sw) => {
       const un = unreadIn(sw.id);
@@ -15491,7 +15522,9 @@ function publicationData(gid, previous, isolatedLibraries = false, routedSongIds
         });
         return arr;
       })(),
-      notes: S.notes.filter((n) => idx.has(n.songId) && songs[idx.get(n.songId)].showId === n.showId).map((n) => ({
+      // Sort the recipient's copy only. No timestamps or private fields on the wire.
+      notes: S.notes.filter((n) => idx.has(n.songId) && songs[idx.get(n.songId)].showId === n.showId)
+        .sort((a,b) => (Number(a.ts)||0) - (Number(b.ts)||0)).map((n) => ({
         songIdx: idx.get(n.songId), lineIdx: n.lineIdx,
         memberNames: n.memberIds.map((mid) => (member(mid) || {}).name).filter(Boolean),
         tags: n.tags, memo: n.memo, ...(n.hand ? {hand:JSON.parse(JSON.stringify(n.hand))} : {}), pitch: n.pitch || null, lineEnd: n.lineEnd || null,
@@ -17663,7 +17696,13 @@ async function syncSetlist(manual) {
   }
   // 受け取り側では確認を出さず、そのまま最新に入れ替える
   if (manual || (d.version && d.version !== S.setlistVer) || !receivedCatalogMatches(d)) applySetlist(d);
-  else if (reconcileReceivedNotes(d.notes)) { save(); render(true); }
+  else if (reconcileReceivedNotes(d.notes)) {
+    if (VIEW() && U.view === "summary" && !U.memberShowChosen && !U.allShows) {
+      const latest = latestPerformance(S.groupId);
+      if (latest && latest.id !== S.showId) { S.showId = latest.id; U.songIdx = 0; }
+    }
+    save(); render(true);
+  }
   } catch (error) {
     if (!linkedViewer) throw error;
     Object.assign(S,prior);
