@@ -128,7 +128,7 @@ recordingInboxOwnerUI();
 
 
 const KEY = "utacheck.v1";
-const APP_VER = "16.41.58.135";
+const APP_VER = "16.41.58.136";
 const uid = () => Math.random().toString(36).slice(2, 9);
 const h = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -2911,7 +2911,13 @@ function lastFeedback(so, notes = NOTES()) {
   const stamp = n => Number.isFinite(+n.ts) && +n.ts > 0 ? +n.ts : 0;
   const bySong = new Map();
   let cutoff = Infinity;
+  const copied = new Set();
   for (const n of notes) {
+    // A copy is not a new check. Do not also show its original as previous feedback.
+    if (n.copiedFromNoteId) {
+      if (n.songId===so.id) copied.add(n.copiedFromNoteId);
+      continue;
+    }
     if (n.songId === so.id) {
       if (stamp(n)) cutoff = Math.min(cutoff,stamp(n));
       continue;
@@ -2966,6 +2972,7 @@ function lastFeedback(so, notes = NOTES()) {
     return j;
   };
   return valid.flatMap(n=>{
+    if (copied.has(n.id)) return [];
     const j=target(n.lineIdx), end=n.lineEnd ?? n.lineIdx;
     if(j<0 || !Number.isInteger(end) || end>=x.lines.length || end<n.lineIdx) return [];
     for(let i=n.lineIdx+1;i<=end;i++) if(target(i)!==j+i-n.lineIdx) return [];
@@ -3345,12 +3352,36 @@ function openSongCopy(ids) {
   const songs=ids && SONGS().filter(so=>ids.includes(so.id)&&copyLiveSongAllowed(so));
   if (ids && (!songs.length || songs.length!==ids.length)) return;
   commitFields();
-  U.menu={kind:"copy-live",current,songs,selection:[],query:""};
+  U.menu={kind:"copy-live",current,songs,selection:[],query:"",withNotes:false};
   U.picker=false;
   renderSheet();
 }
 function copyTitleKey(so) {
   return String(so.title).normalize("NFKC").trim().toLowerCase();
+}
+// Count exactly the songs and owner notes that can be copied, including mixed batches.
+function songCopyPlan(src,dest) {
+  const used=new Set(S.songs.filter(so=>so.showId===dest?.id).map(copyTitleKey));
+  const entries=new Map();
+  for (const so of src) {
+    const key=copyTitleKey(so);
+    if (used.has(key)) continue;
+    used.add(key);
+    entries.set(so.id,{so,notes:[]});
+  }
+  if (entries.size) for (const n of S.notes) {
+    const entry=entries.get(n.songId);
+    if (entry && n.showId===entry.so.showId && !n.tk) entry.notes.push(n);
+  }
+  return [...entries.values()];
+}
+function copySongNote(n,copy) {
+  // Keep the original check date, but never link a recording or its take/offset.
+  const note={id:uid(),songId:copy.id,showId:copy.showId,copiedFromNoteId:n.copiedFromNoteId||n.id,
+    lineIdx:n.lineIdx,lineEnd:n.lineEnd??null,from:n.from??null,to:n.to??null,
+    memberIds:[...(n.memberIds||[])],tags:[...(n.tags||[])],memo:n.memo||"",pitch:n.pitch||null,at:null,ts:n.ts};
+  if(n.hand) note.hand=JSON.parse(JSON.stringify(n.hand));
+  return note;
 }
 function renderSongCopy(m) {
   const send=!!m.songs, current=m.current;
@@ -3382,17 +3413,28 @@ function renderSongCopy(m) {
       <p class="copy-subject">${send?"コピーする曲":"追加先"}　${h(subject)}</p>
       <input type="search" class="field" aria-label="コピー候補を検索" placeholder="${send?"公演名・フォルダで検索":"曲名・公演名で検索"}" autocomplete="off">
       <div class="copy-results"></div>
-      <div class="note" role="status">歌詞と歌割のみ。記録は含めず、配信しません。同名曲はスキップします。</div>
+      <label class="copy-notes"><input type="checkbox">指摘もコピー<span></span></label>
+      <div class="note" role="status"></div>
       <button class="primary" data-act="copy-apply" disabled>コピーする</button>
     </div>`;
   document.body.appendChild(overlay);
-  const input=overlay.querySelector("input"),list=overlay.querySelector(".copy-results"),apply=overlay.querySelector(".primary");
+  const input=overlay.querySelector('input[type="search"]'),list=overlay.querySelector(".copy-results"),apply=overlay.querySelector(".primary");
+  const toggle=overlay.querySelector(".copy-notes input"),badge=overlay.querySelector(".copy-notes span"),hint=overlay.querySelector('[role="status"]');
+  toggle.onchange=()=>{if(!m.pending)m.withNotes=toggle.checked;updateButton();};
   input.value=m.query;
   let limit=40;
   function updateButton(){
-    apply.disabled=!m.selection.length;
-    const count=send?m.songs.length:m.selection.length;
-    apply.textContent=send&&!m.selection.length?"コピー先を選んでください":count?count+"曲をコピー":"曲を選んでください";
+    const dest=send?m.selection[0]:current,src=m.songs||m.selection;
+    const plan=songCopyPlan(src,dest),count=plan.length;
+    const total=plan.reduce((sum,row)=>sum+row.notes.length,0);
+    toggle.disabled=!total;
+    if(!total)m.withNotes=false;
+    toggle.checked=m.withNotes;
+    badge.textContent=src.length?"（"+total+"件）":"";
+    hint.textContent=(m.withNotes?"録音・総括は含めず、配信オフで保存します。":"歌詞と歌割のみ。")+
+      (dest&&count<src.length?"同名の"+(src.length-count)+"曲を除きます。":"同名曲はスキップします。");
+    apply.disabled=!dest||!count;
+    apply.textContent=!dest?"コピー先を選んでください":count?count+"曲"+(m.withNotes?"と指摘"+total+"件":"")+"をコピー":"曲を選んでください";
   }
   function display(){
     const term=normalize(input.value);
@@ -3415,33 +3457,42 @@ function renderSongCopy(m) {
       list.querySelectorAll('[data-choice]').forEach(el=>el.setAttribute('aria-pressed',String(m.selection.includes(matches[+el.dataset.choice].item))));
       updateButton();
     };
-    updateButton();
   }
   input.oninput=()=>{m.query=input.value;limit=40;list.scrollTop=0;display();};
   display();
+  updateButton();
 }
 async function applySongCopy(m) {
   if (m?.kind!=="copy-live" || !m.selection.length || m.pending || !canCopyLive() || S.showId!==m.current.id) return;
+  if (m.withNotes) {
+    m.pending=true;
+    try {
+      if (!await automaticBackupBeforeEdit("copy-apply") || U.menu!==m || !canCopyLive() || S.showId!==m.current.id) return;
+    } finally {m.pending=false;}
+  }
   const shows=copyLiveShows(),dest=m.songs?m.selection[0]:m.current,src=m.songs||m.selection;
   if (!shows.includes(m.current) || !shows.includes(dest) || src.some(so=>!S.songs.includes(so)
     || !copyLiveSongAllowed(so) || !shows.some(sw=>sw.id===so.showId) || so.showId===dest.id)) {
     U.menu=null;renderSheet();alert("公演が変更されました。選び直してください。");return;
   }
-  const used=new Set(S.songs.filter(so=>so.showId===dest.id).map(copyTitleKey));
-  const additions=[];
-  for(const so of src){
-    const key=copyTitleKey(so);
-    if(!used.has(key)){additions.push(arrangementCopy(so,dest));used.add(key);}
-  }
+  const withNotes=m.withNotes===true;
+  const additions=songCopyPlan(src,dest).map(({so,notes})=>{
+    const item=arrangementCopy(so,dest);
+    item.notes=withNotes?notes.map(n=>copySongNote(n,item.copy)):[];
+    return item;
+  });
   if(!additions.length){U.menu=null;renderSheet();alert("同名の曲がすでにあります。");return;}
   const release=enterRecordingInboxEditor();
   if(!release)return;
   m.pending=true;
   try{
     let routed=false;
-    for(const {copy,edits} of additions){
-      if(typeof newConcertSong==='function'&&newConcertSong(copy,dest))routed=true;
+    let noteCount=0;
+    for(const {copy,edits,notes} of additions){
+      if(!withNotes&&typeof newConcertSong==='function'&&newConcertSong(copy,dest))routed=true;
       S.songs.push(copy);
+      for(const note of notes) S.notes.push(note);
+      noteCount+=notes.length;
       for(const [table,key,value] of edits)table[key]=value;
     }
     U.pick=[];U.markOnly=false;
@@ -3449,7 +3500,7 @@ async function applySongCopy(m) {
     if(saveErr)throw Error("save");
     if(routed)schedulePush();
     if(U.menu!==m)return;
-    U.menu={kind:"copy-done",dest,id:additions[0].copy.id,count:additions.length,skip:src.length-additions.length};
+    U.menu={kind:"copy-done",dest,id:additions[0].copy.id,count:additions.length,noteCount,routed,skip:src.length-additions.length};
     render();
   }catch(_){
     if(U.menu===m)U.menu=null;
@@ -8079,7 +8130,7 @@ function renderSheet() {
     overlay.innerHTML=`<button class="sp" data-act="closemenu" aria-label="閉じる"></button>
       <div class="sheet organize-sheet" role="dialog" aria-label="コピー完了">
         <b class="settings-song-title">${h(m.dest.name)} に${m.count}曲を追加しました</b>
-        <p class="note">${m.skip?"同名の"+m.skip+"曲はスキップしました。":""}配信しない設定で保存しました。</p>
+        <p class="note">${m.noteCount?"指摘"+m.noteCount+"件もコピーしました。":""}${m.skip?"同名の"+m.skip+"曲はスキップしました。":""}${m.routed?"対象曲にハロコンの配信先を設定しました。":"配信しない設定で保存しました。"}</p>
         <button class="primary" data-act="copy-open">追加した曲を開く</button>
         <button class="ghost" data-act="closemenu">閉じる</button>
       </div>`;
@@ -12426,7 +12477,7 @@ const verifiedBackupWidgetReplay = new WeakSet();
 document.addEventListener('click', async event => {
   const field=event.target;
   if (!field || field.tagName!=='INPUT' || !['checkbox','radio'].includes(field.type) || VIEW() || preview || verifiedBackupWidgetReplay.has(field)) return;
-  if (field.id === "pdf-include-previous") return; // Preview only, no edit to back up.
+  if (field.id === "pdf-include-previous" || field.matches?.(".copy-live-sheet .copy-notes input")) return; // Draft options only. The copy action has its own backup guard.
   if (field.matches?.("dialog[data-private-preparation-connection] [data-owner-receipts]")) return; // Unsaved consent only. Connection commit verifies its own storage.
   event.preventDefault();event.stopImmediatePropagation();
   if (!await automaticBackupBeforeEdit('option-edit') || !field.isConnected) return;

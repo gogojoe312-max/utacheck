@@ -122,7 +122,9 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     await owner.locator('[data-act="copy-send"]').click();
     const picker=owner.locator('.copy-live-sheet');
     assert.equal(await picker.locator('.copy-row').count(),1);
-    await picker.locator('input').fill('ツアー');
+    const withNotes=picker.getByRole('checkbox',{name:/指摘もコピー/});
+    assert.equal(await withNotes.isChecked(),false);
+    await picker.locator('input[type="search"]').fill('ツアー');
     await picker.locator('.copy-row').click();
     await picker.locator('[data-act="copy-apply"]').click();
     await owner.locator('[data-act="copy-open"]').click();
@@ -136,9 +138,9 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     }),[fileId,1,false,'',false,['b'],['b'],true,true,true]);
     await owner.locator('.song-header [data-act="go-setup"]').click();
     await owner.locator('#app [data-act="copy-browse"]').click();
-    await picker.locator('input').fill('合成曲');
+    await picker.locator('input[type="search"]').fill('合成曲');
     assert.equal(await picker.locator('.copy-row:disabled').count(),3);
-    await picker.locator('input').fill('本人用');
+    await picker.locator('input[type="search"]').fill('本人用');
     await picker.locator('.copy-row').first().click();
     assert(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await screenshot(owner,width,'copy-existing-arrangement');
@@ -155,7 +157,83 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     assert.deepEqual(after.rows,[['合成曲',''],['本人用合成曲','']]);
     assert.equal(after.count,2);assert.equal(after.clips,fileId);
     assert.deepEqual(after.wire.songs,publication.songs);
-    publication=after.wire;
+    // Opt in on an exact take. The source is also the most recent prior
+    // check, and must not appear twice. The checked copy remains private.
+    await owner.evaluate(()=>{
+      S.shows.push({id:'next',name:'次の公演',groupId:'live',ts:30});
+      const n=S.notes.find(n=>n.id==='prior');
+      Object.assign(n,{ts:Date.now()+10000,at:92,from:0,to:1,pitch:'60-62'});
+      S.showId='show';U.view='live';U.songIdx=SONGS().findIndex(x=>x.id==='original');
+      U.picker=false;U.menu=null;U.overview=false;renderPointers.clear();scrollingUntil=0;render();
+    });
+    await owner.locator('.song-header [data-act="songmenu"]').click();
+    await owner.locator('[data-act="copy-send"]').click();
+    await picker.locator('.copy-row').filter({hasText:'次の公演'}).click();
+    assert.equal(await withNotes.isChecked(),false);
+    await withNotes.check();
+    await withNotes.uncheck();
+    assert.equal(await picker.locator('[data-act="copy-apply"]').innerText(),'1曲をコピー');
+    await picker.locator('.copy-notes').click();
+    assert.equal(await picker.locator('[data-act="copy-apply"]').innerText(),'1曲と指摘1件をコピー');
+    assert(await picker.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await screenshot(owner,width,'copy-with-feedback');
+    await picker.locator('[data-act="copy-apply"]').click();
+    await owner.getByRole('dialog',{name:'コピー完了'}).getByText(/指摘1件もコピー/).waitFor();
+    await owner.locator('[data-act="copy-open"]').click();
+    await owner.waitForFunction(()=>S.showId==='next' && song()?.title==='合成曲');
+    await owner.locator('[data-lyric-line="0"] .tagpill').filter({hasText:'最初の合成指摘'}).waitFor();
+    assert.equal(await owner.locator('.pastmk').count(),0);
+    assert.deepEqual(await owner.evaluate(()=>{
+      const so=song(),n=S.notes.find(n=>n.songId===so.id),src=S.notes.find(n=>n.id==='prior');
+      const k='next|'+so.id;
+      return [n.id!==src.id,n.tags!==src.tags,n.memberIds!==src.memberIds,n.ts===src.ts,n.at,!!n.tk,
+        n.showId,n.memberIds,n.tags,n.from,n.to,n.pitch,src.at,!!S.memos[k],!!S.staffMemos[k],songDeliveryGroupId(so)];
+    }),[true,true,true,true,null,false,'next',['b'],['pitch'],0,1,'60-62',92,false,false,'']);
+    // Pull a previously copied song into a concert with an eligible automatic
+    // route. Neither the copied note nor its private provenance may be sent.
+    await owner.evaluate(()=>{
+      S.groups.push({id:'concert',name:'ハロコン'},{id:'ocha',name:'OCHA NORMA',gistId:'c'.repeat(32)});
+      S.shows.push({id:'festival',name:'合同本番',groupId:'concert',ts:40});
+      song().credit='OCHA NORMA';
+      S.showId='festival';S.groupId='concert';U.view='setup';U.songIdx=0;U.menu=null;U.showFilter='';
+      renderPointers.clear();scrollingUntil=0;render();
+    });
+    await owner.locator('#app [data-act="copy-browse"]').click();
+    await picker.locator('input[type="search"]').fill('次の公演');
+    await picker.locator('.copy-row').click();
+    assert.equal(await withNotes.isChecked(),false);
+    await withNotes.check();
+    await picker.locator('[data-act="copy-apply"]').click();
+    await owner.locator('[data-act="copy-open"]').click();
+    await owner.waitForFunction(()=>S.showId==='festival' && song()?.title==='合成曲');
+    await owner.evaluate(async()=>{await saveNow();if(saveErr)throw Error('feedback copy save');});
+    await owner.reload();
+    await owner.waitForFunction(()=>typeof normalStartupInitialized!=='undefined'&&normalStartupInitialized);
+    const verified=await owner.evaluate(()=>{
+      const notes=S.notes.filter(n=>n.showId==='next'||n.showId==='festival');
+      return {notes:notes.map(n=>[n.showId,n.memo,n.copiedFromNoteId]),unique:new Set(S.notes.map(n=>n.id)).size,
+        songs:notes.map(n=>S.songs.find(so=>so.id===n.songId&&so.showId===n.showId)).map(so=>
+          [so.xlsSourceId,songDeliveryGroupId(so),lastFeedback(so).length]),
+        auto:PrivatePreparation.concertDestination(S,'OCHA NORMA'),
+        ocha:publicationData('ocha')?.notes||[],wire:publicationData('live')};
+    });
+    assert.deepEqual(verified.notes,[['next','最初の合成指摘','prior'],['festival','最初の合成指摘','prior']]);
+    assert.equal(verified.unique,4);
+    assert.deepEqual(await owner.evaluate(()=>{
+      // An already-present title and a second take must not inflate the batch.
+      const src=S.songs.filter(s=>s.showId==='show'),dest=S.shows.find(s=>s.id==='next');
+      const plan=songCopyPlan(src,dest);
+      const empty=songCopyPlan(src,{id:'empty'});
+      return [plan.length,plan[0].so.title,plan[0].notes.length,empty.length,
+        empty.every(r=>r.notes.every(n=>n.songId===r.so.id && n.showId===r.so.showId))];
+    }),[1,'本人用合成曲',0,2,true]);
+    assert.deepEqual(verified.songs,[[fileId,'',0],[fileId,'',0]]);
+    assert.equal(verified.auto,'ocha');
+    assert.deepEqual(verified.ocha,[]);
+    assert.deepEqual(verified.wire.songs,after.wire.songs);
+    assert.equal(verified.wire.notes.length,2);
+    assert(!JSON.stringify(verified.wire).includes('copiedFromNoteId'));
+    publication=verified.wire;
     const viewer=await client(true);
     await viewer.waitForFunction(()=>document.querySelectorAll('#summary-song option').length===4);
     const second=viewer.locator('#summary-song option').filter({hasText:'テイク2'});
@@ -165,7 +243,7 @@ async function checkLiveTake(page, width, {browser, screenshot}) {
     assert.equal(await viewer.locator('[data-act="copy-send"],[data-act="copy-browse"],[data-act="m-take"],[data-act="dupsong"],[data-act="practice-sheets"]').count(),0);
     assert.deepEqual(await viewer.evaluate(()=>[song().take,prevSongOf(song()).take,SONGS().length]),[2,1,3]);
     assert.deepEqual(errors,[]);
-    return {liveTakeFromLyricsAndSettings:true,liveTakeAssignmentAndOriginalPreserved:true,memberTakeReceivedAndPrivateExcluded:true};
+    return {optionalSongFeedbackCopy:true,liveTakeFromLyricsAndSettings:true,liveTakeAssignmentAndOriginalPreserved:true,memberTakeReceivedAndPrivateExcluded:true};
   } finally { await Promise.all(contexts.map(context=>context.close())); }
 }
 module.exports={checkLiveTake};

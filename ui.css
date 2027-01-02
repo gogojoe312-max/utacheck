@@ -483,6 +483,11 @@ select.field{appearance:auto}textarea.field{resize:vertical}
 .copy-live-sheet .row,.copy-live-sheet .field,.copy-live-sheet .primary{flex:none;margin:0;min-height:44px}
 .copy-live-sheet .field{font-size:16px}
 .copy-live-sheet .primary:disabled{opacity:.5}
+.copy-notes{display:flex;align-items:center;min-height:44px;flex:none;font-size:16px;font-weight:600;cursor:pointer}
+.copy-notes input{width:22px;height:22px;margin:0 10px 0 0;accent-color:var(--accent)}
+.copy-notes span{color:var(--dim);font-size:14px}
+.copy-notes:has(input:disabled){opacity:.65}
+@media(max-height:420px){.copy-live-sheet .copy-subject{max-height:1.5em}.sheet.copy-live-sheet{overflow-y:auto}.copy-live-sheet .copy-results{min-height:64px}}
 .copy-live-sheet .note{margin:0;font-size:12px;line-height:1.45}
 .copy-subject{margin:0;font-size:14px;color:var(--accent);overflow-wrap:anywhere;overflow:auto;max-height:3em;flex:none}
 .copy-results{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
