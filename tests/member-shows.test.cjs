@@ -7,6 +7,7 @@ test('summary changes day while keeping member open and excludes other groups',(
  const c=vm.createContext({rememberViewSelection(){},restoreViewSelection(){},S:{groupId:'g',showId:'today',shows:[{id:'today',name:'今日'},{id:'yesterday',name:'昨日'},{id:'other',name:'別グループ'}],songs:[{showId:'today',groupId:'g'},{showId:'yesterday',groupId:'g'},{showId:'other',groupId:'other'}]},U:{view:'summary',mode:'member',sumOpen:'member1'},VIEW:()=>true,save(){},render(){},h:x=>x});
  c.showsNewestFirst=()=>c.S.shows;
  vm.runInContext(src.slice(src.indexOf('function performanceDateOrder('),src.indexOf('function groupedPerformanceHTML(')),c);
+ vm.runInContext(block('function memberAssignmentEndDay(', 'function memberCanReviewAssignments('),c);
  vm.runInContext(block('function memberPerformanceGroups(', 'function viewSummary()'),c);
  vm.runInContext("selectSummaryShow('yesterday')",c);
  assert.equal(c.S.showId,'yesterday');assert.equal(c.U.sumOpen,'member1');assert.equal(c.U.view,'summary');assert.equal(c.U.mode,'member');
@@ -43,7 +44,7 @@ test('viewer settings, performance picker and summary keep the same received con
    recoveryMaterialShow:sw=>sw.recoverySource==='original-workbooks',showGroupIds:sw=>[sw.groupId||'recipient'],
    showDeliveryGroupId:sw=>sw.groupId||'recipient'});
  const fn=name=>{const start=src.indexOf('function '+name+'(');return src.slice(start,src.indexOf('\n}',start)+2);};
- for(const name of ['memberPerformanceGroups','memberAvailableShows','memberPerformanceVersion','normalizeMemberPerformanceSelection',
+ for(const name of ['memberAssignmentEndDay','memberFeedbackOrder','memberPerformanceGroups','memberAvailableShows','memberPerformanceVersion','normalizeMemberPerformanceSelection',
      'summaryShows','showsFor','latestPerformance','performanceDateOrder','performanceSelectionOrder',
      'memberPerformanceDates','memberPerformanceDateOrder','restoreViewSelection'])vm.runInContext(fn(name),c);
  const before=JSON.stringify([shows,songs]);
